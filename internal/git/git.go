@@ -436,3 +436,44 @@ func bucketDays(out string, start time.Time, days int) []int {
 	}
 	return counts
 }
+
+// Branches lists the repository's local branches and remote-tracking ones
+// (as "origin/name"), most recently committed first, from one for-each-ref.
+// The remotes' symbolic HEADs are left out: they name a branch, not one.
+func Branches(repo string) (local, remote []string, err error) {
+	out, err := exec.Command("git", "-C", repo, "for-each-ref", "--sort=-committerdate",
+		"--format=%(refname)%1f%(symref)", "refs/heads", "refs/remotes").Output()
+	if err != nil {
+		return nil, nil, err
+	}
+	local, remote = parseBranches(string(out))
+	return local, remote, nil
+}
+
+func parseBranches(out string) (local, remote []string) {
+	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+		ref, symref, _ := strings.Cut(line, "\x1f")
+		switch {
+		case symref != "":
+		case strings.HasPrefix(ref, "refs/heads/"):
+			local = append(local, strings.TrimPrefix(ref, "refs/heads/"))
+		case strings.HasPrefix(ref, "refs/remotes/"):
+			remote = append(remote, strings.TrimPrefix(ref, "refs/remotes/"))
+		}
+	}
+	return local, remote
+}
+
+// TrackWorktree creates a worktree at dir on a new local branch that tracks
+// the remote-tracking branch remoteRef — how a branch someone else pushed
+// becomes one you can work on.
+func TrackWorktree(repo, dir, branch, remoteRef string) error {
+	cmd := exec.Command("git", "-C", repo, "worktree", "add", "--track", "-b", branch, dir, remoteRef)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return fmt.Errorf("%s", msg)
+		}
+		return err
+	}
+	return nil
+}

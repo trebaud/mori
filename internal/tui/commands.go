@@ -51,20 +51,34 @@ type stepCompletedMsg struct {
 // spinnerTickMsg drives the spinner while the creating overlay is open.
 type spinnerTickMsg struct{}
 
-// planCreateSteps returns the steps CreateWorktree will perform, pre-populated
-// so the overlay can show the whole plan up front.
-func planCreateSteps(repoRoot, branch, base string) []creatingStep {
-	baseBranch := base
-	if baseBranch == "" {
-		baseBranch = git.DefaultBranch(repoRoot)
-	}
+// planCreateSteps returns the steps a create will perform, pre-populated so
+// the overlay can show the whole plan up front.
+func planCreateSteps(repoRoot, branch string, src createSource) []creatingStep {
 	dir := internal.TildePath(internal.WorktreeDir(repoRoot, branch))
 
-	steps := []creatingStep{{
-		name:  "Creating branch from " + baseBranch,
-		cmd:   fmt.Sprintf("git worktree add %s -b %s %s", dir, branch, baseBranch),
-		state: stepPending,
-	}}
+	var first creatingStep
+	switch {
+	case src.remoteRef != "":
+		first = creatingStep{
+			name: internal.CreateStepName(branch, "", src.remoteRef),
+			cmd:  fmt.Sprintf("git worktree add --track -b %s %s %s", branch, dir, src.remoteRef),
+		}
+	case src.existing:
+		first = creatingStep{
+			name: internal.CreateStepName(branch, "", ""),
+			cmd:  fmt.Sprintf("git worktree add %s %s", dir, branch),
+		}
+	default:
+		base := src.base
+		if base == "" {
+			base = git.DefaultBranch(repoRoot)
+		}
+		first = creatingStep{
+			name: internal.CreateStepName(branch, base, ""),
+			cmd:  fmt.Sprintf("git worktree add %s -b %s %s", dir, branch, base),
+		}
+	}
+	steps := []creatingStep{first}
 
 	for _, st := range internal.Load(repoRoot).PostCreate {
 		steps = append(steps, creatingStep{name: st.Name, cmd: st.Cmd, state: stepPending})
@@ -75,7 +89,7 @@ func planCreateSteps(repoRoot, branch, base string) []creatingStep {
 // startCreateWorktreeCmd kicks off worktree creation in a goroutine, streaming
 // per-step progress over a channel. The returned channel is drained one message
 // at a time by waitStepCmd; the returned tea.Cmd reads the first message.
-func startCreateWorktreeCmd(branch, base string) (chan tea.Msg, tea.Cmd) {
+func startCreateWorktreeCmd(branch string, src createSource) (chan tea.Msg, tea.Cmd) {
 	ch := make(chan tea.Msg, 64)
 	go func() {
 		defer close(ch)
@@ -87,7 +101,15 @@ func startCreateWorktreeCmd(branch, base string) (chan tea.Msg, tea.Cmd) {
 			},
 		}
 
-		result, err := internal.CreateWorktree(findRepoRoot(), branch, base, cb)
+		var (
+			result internal.CreateResult
+			err    error
+		)
+		if src.existing {
+			result, err = internal.CheckoutWorktree(findRepoRoot(), branch, src.remoteRef, cb)
+		} else {
+			result, err = internal.CreateWorktree(findRepoRoot(), branch, src.base, cb)
+		}
 		if err != nil {
 			ch <- worktreeCreatedMsg{err: err}
 			return
@@ -159,6 +181,18 @@ func loadDetailCmd(branch, path string) tea.Cmd {
 			err = changesErr
 		}
 		return detailLoadedMsg{branch: branch, commits: commits, changes: changes, err: err}
+	}
+}
+
+// branchesCmd reads the branches the create card can complete. A failure
+// completes nothing; the card works as it did without it.
+func branchesCmd() tea.Cmd {
+	return func() tea.Msg {
+		local, remote, err := git.Branches(findRepoRoot())
+		if err != nil {
+			return branchesMsg{}
+		}
+		return branchesMsg{local: local, remote: remote}
 	}
 }
 

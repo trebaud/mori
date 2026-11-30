@@ -752,44 +752,124 @@ func cardWidth(width, maxW int) int {
 
 func (m model) renderCreateCard(width int) string {
 	w := cardWidth(width, createCardMaxWidth)
+	name := strings.TrimSpace(m.textInput.Value())
+	src := m.createSourceFor(name)
 
 	var c strings.Builder
 	c.WriteString("\n")
-	c.WriteString(" " + titleStyle.Render("❯") + "  " + m.textInput.View() + "\n\n")
+	// bubbles pads the input to its width without counting the ghost of a
+	// completion, so cut it back to the card's: the cut only ever takes
+	// padding, since the input is sized to fit.
+	c.WriteString(" " + titleStyle.Render("❯") + "  " + ansi.Truncate(m.textInput.View(), w-6, "") + "\n\n")
 	base := m.createBase
 	if base == "" {
 		base = m.baseBranch
 	}
-	c.WriteString(" " + dimStyle.Render("branches off ") + mutedStyle.Render(base) + "\n")
+	// What enter will do, in words, before it does it: the same name means
+	// three different git commands depending on what already exists.
+	switch {
+	case src.remoteRef != "":
+		c.WriteString(" " + dimStyle.Render("tracks ") + mutedStyle.Render(src.remoteRef) + "\n")
+	case src.existing:
+		c.WriteString(" " + dimStyle.Render("checks out the existing branch") + "\n")
+	default:
+		c.WriteString(" " + dimStyle.Render("branches off ") + mutedStyle.Render(base) + "\n")
+	}
 	// Wrapped, not truncated: on a narrow card this note grows a line rather
 	// than trailing off mid-sentence.
 	note, noteStyle := "leave it empty and mori will name it for you", dimStyle
-	if p := m.branchProblem(strings.TrimSpace(m.textInput.Value())); p != "" {
-		note, noteStyle = "⚠ "+p, warnStyle
+	if n := len(m.createRefs); n > 0 && name == "" {
+		note = fmt.Sprintf("leave it empty for a fresh name, or type to complete %d existing %s", n, plural(n, "branch", "branches"))
 	}
-	for _, ln := range wrapText(note, w-3) {
-		c.WriteString(" " + noteStyle.Render(ln) + "\n")
+	problem := m.branchProblem(name)
+	if problem != "" {
+		note, noteStyle = "⚠ "+problem, warnStyle
 	}
+	if !src.existing || problem != "" {
+		for _, ln := range wrapText(note, w-3) {
+			c.WriteString(" " + noteStyle.Render(ln) + "\n")
+		}
+	}
+	c.WriteString(m.renderCreateSuggestions(w - 4))
 	c.WriteString("\n")
 
-	problem := m.branchProblem(strings.TrimSpace(m.textInput.Value()))
-	hints := []keyHint{{key: "enter", label: "create"}}
+	verb := "create"
+	if src.existing {
+		verb = "check out"
+	}
+	hints := []keyHint{{key: "enter", label: verb}}
 	if problem != "" {
 		// Nothing to press but escape until the name is a name.
 		hints = nil
 	}
-	// The toggle is only worth naming when there is another base to toggle to.
-	if wt := m.selectedWorktree(); wt != nil && wt.Branch != "" && wt.Branch != m.baseBranch {
+	if m.completing() {
+		hints = append(hints, keyHint{key: "→", label: "complete", prio: 1}, keyHint{key: "↑↓", label: "pick", prio: 3})
+	}
+	// The toggle is only worth naming when there is another base to toggle
+	// to, and a base only matters to a new branch.
+	if wt := m.selectedWorktree(); !src.existing && wt != nil && wt.Branch != "" && wt.Branch != m.baseBranch {
 		other := wt.Branch
 		if base == other {
 			other = m.baseBranch
 		}
-		hints = append(hints, keyHint{key: "tab", label: "off " + truncate(other, 20)})
+		hints = append(hints, keyHint{key: "tab", label: "off " + truncate(other, 20), prio: 2})
 	}
 	hints = append(hints, keyHint{key: "esc", label: "cancel"})
-	c.WriteString(" " + renderHints(hints) + "\n")
+	c.WriteString(" " + renderHints(fitHints(w-4, hints)) + "\n")
 
 	return renderFrame(c.String(), w, "new worktree")
+}
+
+// createSuggestionRows is how many completions the card lists under the
+// input. The ghost text shows the current one; the list shows what ↑↓ reach.
+const createSuggestionRows = 4
+
+// renderCreateSuggestions lists the completions for what has been typed,
+// the current one marked, each tagged with where it would come from. A name
+// typed out in full has nothing left to suggest and lists nothing.
+func (m model) renderCreateSuggestions(innerW int) string {
+	if !m.completing() {
+		return ""
+	}
+	matched := m.textInput.MatchedSuggestions()
+	cur := m.textInput.CurrentSuggestionIndex()
+	start := min(max(0, cur-createSuggestionRows+1), max(0, len(matched)-createSuggestionRows))
+
+	var b strings.Builder
+	b.WriteString("\n")
+	for i := start; i < min(len(matched), start+createSuggestionRows); i++ {
+		tag := "local"
+		if ref := m.createRefs[matched[i]]; ref != "" {
+			tag, _, _ = strings.Cut(ref, "/")
+		}
+		caret, st := "  ", mutedStyle
+		if i == cur {
+			caret, st = cursorStyle.Render("›")+" ", textStyle
+		}
+		nameW := max(4, innerW-3-len(tag)-2)
+		b.WriteString(" " + caret + st.Render(padRight(truncate(matched[i], nameW), nameW)) +
+			"  " + dimStyle.Render(tag) + "\n")
+	}
+	if more := len(matched) - createSuggestionRows; more > 0 {
+		b.WriteString("   " + dimStyle.Render(fmt.Sprintf("%d more", more)) + "\n")
+	}
+	return b.String()
+}
+
+// completing reports whether the create card has anything left to complete:
+// a name typed out in full still matches itself, and that is not a
+// suggestion.
+func (m model) completing() bool {
+	matched := m.textInput.MatchedSuggestions()
+	return len(matched) > 1 || (len(matched) == 1 && matched[0] != m.textInput.Value())
+}
+
+// plural picks the noun for n.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 // forestFrames grow the brand's asterism from a single dot and back while
@@ -1406,6 +1486,7 @@ var helpSections = []struct {
 		{"y", "copy the path to the clipboard"},
 		{"n", "new worktree off the default"},
 		{"N", "new worktree off the selection"},
+		{"→, ↑/↓", "in n: complete an existing branch"},
 		{"d", "delete the selected worktree"},
 		{"u", "restore the last delete or prune"},
 		{"P", "prune merged and idle worktrees"},

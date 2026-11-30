@@ -88,6 +88,16 @@ as a sparkline (`git.CommitsPerDay`, one `git log`, reread when a refresh
 finds the list changed). It is the first thing the bar drops for width. The
 empty state's loading mark grows the brand's asterism (`forestFrames`).
 
+The create card completes from the repository's branches (`git.Branches`,
+read when the card opens): local ones without a worktree, and remote ones by
+short name when no local branch stands in for them (`createCandidates`). The
+completion is bubbles' own — `ShowSuggestions`, ghost text, `→` to accept,
+`↑/↓` to cycle — switched on for the card and off again in
+`closeCreateInput`, since search and the delete card share the input. A name
+that matches a candidate is checked out (`internal.CheckoutWorktree`: as it
+is, or tracking the remote) instead of cut fresh, and the card says which
+before enter.
+
 `detailBody` is the detail set — the full path, the git state spelled out,
 and the tail of `git log` for that branch. The side pane and the card `i`
 floats on a narrow terminal are both that, framed differently. Its content

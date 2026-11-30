@@ -1166,3 +1166,47 @@ func TestDeleteDissolvesTheRow(t *testing.T) {
 		t.Error("a list without the row left it dissolving")
 	}
 }
+
+// The create card completes local branches without a worktree and remote
+// ones with no local stand-in, and what is typed decides what enter makes.
+func TestCreateCompletesExistingBranches(t *testing.T) {
+	wts := []internal.Worktree{{Branch: "main", IsMain: true}, {Branch: "busy"}}
+	refs := createCandidates(wts,
+		[]string{"main", "busy", "parked"},
+		[]string{"origin/main", "origin/parked", "origin/pushed", "fork/pushed"})
+	want := map[string]string{"parked": "", "pushed": "origin/pushed"}
+	if len(refs) != len(want) || refs["parked"] != "" || refs["pushed"] != "origin/pushed" {
+		t.Errorf("candidates %v, want %v", refs, want)
+	}
+
+	m := newTestModel(t, 2, 80, 24)
+	m.loading = false
+	next, _ := m.handleKey(tea.KeyPressMsg{Code: 'n', Text: "n"})
+	next, _ = next.(model).Update(branchesMsg{local: []string{"parked"}, remote: []string{"origin/pushed"}})
+	m = next.(model)
+	for _, tc := range []struct {
+		typed string
+		want  createSource
+	}{
+		{"parked", createSource{existing: true}},
+		{"pushed", createSource{existing: true, remoteRef: "origin/pushed"}},
+		{"brand-new", createSource{base: m.createBase}},
+	} {
+		if got := m.createSourceFor(tc.typed); got != tc.want {
+			t.Errorf("%q makes %+v, want %+v", tc.typed, got, tc.want)
+		}
+	}
+
+	m.textInput.SetValue("pa")
+	m.textInput.SetSuggestions(m.textInput.AvailableSuggestions())
+	if !strings.Contains(plain(m.renderCreateCard(80)), "parked") {
+		t.Error("the card does not offer the completion")
+	}
+
+	// Leaving the card leaves search completing nothing.
+	next, _ = m.handleCreateKey(tea.KeyPressMsg{}, "esc")
+	m = next.(model)
+	if m.textInput.ShowSuggestions || len(m.textInput.AvailableSuggestions()) != 0 {
+		t.Error("the branch names outlived the create card")
+	}
+}

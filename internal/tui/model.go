@@ -193,6 +193,18 @@ type pruneItem struct {
 // dissolveTickMsg advances the dissolve of rows being removed.
 type dissolveTickMsg struct{}
 
+// branchesMsg carries the repository's branches for the create card's
+// completion: local names, and remote-tracking ones as "origin/name".
+type branchesMsg struct{ local, remote []string }
+
+// createSource says what a create makes the worktree from: a new branch cut
+// from base, or an existing branch — local, or a remote one to track.
+type createSource struct {
+	base      string
+	existing  bool
+	remoteRef string
+}
+
 // activityMsg carries commits per day for the top bar's sparkline.
 type activityMsg struct{ days []int }
 
@@ -313,7 +325,11 @@ type model struct {
 	// createBase is the branch the next worktree is cut from. `n` starts it at
 	// the repository default; `N` starts it at the branch under the cursor, so
 	// a worktree can be stacked on the one you are already working in.
-	createBase    string
+	createBase string
+	// createRefs maps every branch the create card can complete to its
+	// source: "" for a local branch with no worktree yet, "origin/name"
+	// for a remote one with no local branch of that name.
+	createRefs    map[string]string
 	creatingSteps []creatingStep
 	creatingChan  chan tea.Msg
 	// creatingDone holds the card open after a failed create so the output is
@@ -325,6 +341,10 @@ func newModel(worktrees []internal.Worktree, repoLabel, baseBranch string) model
 	ti := textinput.New()
 	ti.CharLimit = 60
 	ti.Prompt = ""
+	// Completion is the create card's alone, and it is turned on there. →
+	// accepts the ghost, fish-style: tab already toggles the base, and an
+	// arrow that runs off the end of what you typed has nowhere else to go.
+	ti.KeyMap.AcceptSuggestion.SetKeys("right", "ctrl+f")
 
 	m := model{
 		worktrees:       worktrees,

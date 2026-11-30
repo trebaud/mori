@@ -1,6 +1,10 @@
 package internal
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -153,5 +157,47 @@ func TestMergedAndLastActive(t *testing.T) {
 	}
 	if got := (Worktree{Created: old, LastCommit: recent}).LastActive(); !got.Equal(recent) {
 		t.Errorf("a recent commit in an old worktree was dated %v", got)
+	}
+}
+
+// An existing local branch is checked out as it is; a remote one becomes a
+// local branch that tracks it.
+func TestCheckoutWorktree(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	upstream := t.TempDir()
+	run(upstream, "init", "-q", "-b", "main")
+	run(upstream, "commit", "-q", "--allow-empty", "-m", "root")
+	run(upstream, "branch", "pushed")
+
+	repo, _ := filepath.EvalSymlinks(t.TempDir())
+	run(repo, "clone", "-q", upstream, ".")
+	run(repo, "branch", "parked")
+
+	local, err := CheckoutWorktree(repo, "parked", "", nil)
+	if err != nil {
+		t.Fatalf("checking out a local branch: %v", err)
+	}
+	if got := run(local.Dir, "branch", "--show-current"); got != "parked" {
+		t.Errorf("the local checkout is on %q", got)
+	}
+
+	tracked, err := CheckoutWorktree(repo, "pushed", "origin/pushed", nil)
+	if err != nil {
+		t.Fatalf("tracking a remote branch: %v", err)
+	}
+	if got := run(tracked.Dir, "rev-parse", "--abbrev-ref", "@{upstream}"); got != "origin/pushed" {
+		t.Errorf("the tracking checkout follows %q", got)
 	}
 }

@@ -109,6 +109,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.dissolveFrame++
 		return m, dissolveTickCmd()
 
+	case branchesMsg:
+		// A late answer for a card already closed has nothing to complete.
+		if m.mode != modeCreate {
+			return m, nil
+		}
+		m.createRefs, m.textInput.ShowSuggestions = createCandidates(m.worktrees, msg.local, msg.remote), true
+		m.textInput.SetSuggestions(m.createNames(msg.local, msg.remote))
+		return m, nil
+
 	case activityMsg:
 		m.activity = msg.days
 		return m, nil
@@ -471,7 +480,7 @@ func (m model) handleNormalKey(key string) (tea.Model, tea.Cmd) {
 		m.textInput.SetValue("")
 		m.textInput.Placeholder = "branch name"
 		m.syncInputWidth()
-		return m, m.textInput.Focus()
+		return m, tea.Batch(m.textInput.Focus(), branchesCmd())
 
 	case "d", "D":
 		// The main working tree is in the list like any other, but removing it
@@ -633,9 +642,8 @@ func (m model) handleCreateKey(msg tea.KeyPressMsg, key string) (tea.Model, tea.
 		}
 		return m, nil
 	case "esc":
+		m = m.closeCreateInput()
 		m.mode = modeNormal
-		m.textInput.SetValue("")
-		m.textInput.Blur()
 		m.applyFilter()
 		return m, nil
 	case "enter":
@@ -647,13 +655,13 @@ func (m model) handleCreateKey(msg tea.KeyPressMsg, key string) (tea.Model, tea.
 		if branch == "" {
 			branch = "wt-" + internal.RandomSuffix()
 		}
-		m.textInput.SetValue("")
-		m.textInput.Blur()
+		src := m.createSourceFor(branch)
+		m = m.closeCreateInput()
 		m.applyFilter()
 		m.mode = modeCreating
 		m.creatingBranch = branch
-		m.creatingSteps = planCreateSteps(findRepoRoot(), branch, m.createBase)
-		ch, stepCmd := startCreateWorktreeCmd(branch, m.createBase)
+		m.creatingSteps = planCreateSteps(findRepoRoot(), branch, src)
+		ch, stepCmd := startCreateWorktreeCmd(branch, src)
 		m.creatingChan = ch
 		return m, tea.Batch(stepCmd, spinnerTickCmd())
 	}
@@ -661,6 +669,78 @@ func (m model) handleCreateKey(msg tea.KeyPressMsg, key string) (tea.Model, tea.
 	var cmd tea.Cmd
 	m.textInput, cmd = m.textInput.Update(msg)
 	return m, cmd
+}
+
+// closeCreateInput puts the shared text input back the way the list found
+// it: empty, unfocused, and completing nothing — search and the delete card
+// share it, and neither should offer branch names.
+func (m model) closeCreateInput() model {
+	m.textInput.SetValue("")
+	m.textInput.Blur()
+	m.textInput.ShowSuggestions = false
+	m.textInput.SetSuggestions(nil)
+	m.createRefs = nil
+	return m
+}
+
+// createSourceFor is what a name typed into the create card makes: an
+// existing branch checked out, a remote one tracked, or a new one cut from
+// the card's base.
+func (m model) createSourceFor(name string) createSource {
+	if ref, ok := m.createRefs[name]; ok {
+		return createSource{existing: true, remoteRef: ref}
+	}
+	return createSource{base: m.createBase}
+}
+
+// createCandidates are the branches the create card can complete: local ones
+// without a worktree, and remote ones — by their short name — that have no
+// local branch to stand in for them. The first remote to carry a name wins.
+func createCandidates(wts []internal.Worktree, local, remote []string) map[string]string {
+	taken := map[string]bool{}
+	for _, wt := range wts {
+		taken[wt.Branch] = true
+	}
+	refs := map[string]string{}
+	isLocal := map[string]bool{}
+	for _, b := range local {
+		isLocal[b] = true
+		if !taken[b] {
+			refs[b] = ""
+		}
+	}
+	for _, r := range remote {
+		_, short, ok := strings.Cut(r, "/")
+		if !ok || isLocal[short] || taken[short] {
+			continue
+		}
+		if _, seen := refs[short]; !seen {
+			refs[short] = r
+		}
+	}
+	return refs
+}
+
+// createNames orders the candidates for completion: local before remote,
+// each most recently committed first, as git listed them.
+func (m model) createNames(local, remote []string) []string {
+	var names []string
+	seen := map[string]bool{}
+	add := func(name string) {
+		if _, ok := m.createRefs[name]; ok && !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	for _, b := range local {
+		add(b)
+	}
+	for _, r := range remote {
+		if _, short, ok := strings.Cut(r, "/"); ok {
+			add(short)
+		}
+	}
+	return names
 }
 
 // handleDeleteKey drives the confirmation. `y` is deliberately not bound: it

@@ -268,6 +268,47 @@ type CreateResult struct {
 // When cb is non-nil, progress is reported per step so callers can render
 // live feedback.
 func CreateWorktree(repoRoot, branch, base string, cb *HookCallbacks) (CreateResult, error) {
+	baseBranch := base
+	if baseBranch == "" {
+		baseBranch = git.DefaultBranch(repoRoot)
+	}
+	res, err := addWorktree(repoRoot, branch, CreateStepName(branch, baseBranch, ""), cb,
+		func(dir string) error { return git.AddWorktree(repoRoot, dir, branch, baseBranch) })
+	res.BaseBranch = baseBranch
+	return res, err
+}
+
+// CheckoutWorktree creates a worktree for a branch that already exists. With
+// an empty remoteRef the branch is local and is checked out as it is; with
+// one — "origin/name" — a local branch of that name is made to track it.
+// The hooks run as they do for a new branch.
+func CheckoutWorktree(repoRoot, branch, remoteRef string, cb *HookCallbacks) (CreateResult, error) {
+	return addWorktree(repoRoot, branch, CreateStepName(branch, "", remoteRef), cb, func(dir string) error {
+		if remoteRef != "" {
+			return git.TrackWorktree(repoRoot, dir, branch, remoteRef)
+		}
+		return git.AttachWorktree(repoRoot, dir, branch)
+	})
+}
+
+// CreateStepName is the progress label of the git step of a create, shared
+// with the UI that lists the steps before they run. base is set for a new
+// branch, remoteRef for one that tracks a remote, neither for a local
+// branch checked out as it is.
+func CreateStepName(branch, base, remoteRef string) string {
+	switch {
+	case remoteRef != "":
+		return "Tracking " + remoteRef
+	case base != "":
+		return "Creating branch from " + base
+	}
+	return "Checking out " + branch
+}
+
+// addWorktree is what every way of making a worktree shares: a repository
+// with a commit in it, the worktree directory claimed, the git step reported
+// as one, and the post-create hooks run in the result.
+func addWorktree(repoRoot, branch, step string, cb *HookCallbacks, add func(dir string) error) (CreateResult, error) {
 	hasCommits, err := git.HasCommits(repoRoot)
 	if err != nil {
 		return CreateResult{}, fmt.Errorf("failed to check repo: %w", err)
@@ -275,27 +316,21 @@ func CreateWorktree(repoRoot, branch, base string, cb *HookCallbacks) (CreateRes
 	if !hasCommits {
 		return CreateResult{}, fmt.Errorf("repository has no commits, cannot create worktree. Make at least one commit first")
 	}
-
-	baseBranch := base
-	if baseBranch == "" {
-		baseBranch = git.DefaultBranch(repoRoot)
-	}
 	if err := claimRepoDir(repoRoot); err != nil {
 		return CreateResult{}, fmt.Errorf("failed to prepare %s: %w", WorktreesRoot(), err)
 	}
 	dir := WorktreeDir(repoRoot, branch)
 
-	branchStep := "Creating branch from " + baseBranch
 	if cb != nil && cb.OnStart != nil {
-		cb.OnStart(branchStep)
+		cb.OnStart(step)
 	}
-	addErr := git.AddWorktree(repoRoot, dir, branch, baseBranch)
+	addErr := add(dir)
 	if cb != nil && cb.OnComplete != nil {
 		var out string
 		if addErr != nil {
 			out = addErr.Error()
 		}
-		cb.OnComplete(branchStep, addErr == nil, out)
+		cb.OnComplete(step, addErr == nil, out)
 	}
 	if addErr != nil {
 		return CreateResult{}, fmt.Errorf("failed to create worktree: %w", addErr)
@@ -304,7 +339,6 @@ func CreateWorktree(repoRoot, branch, base string, cb *HookCallbacks) (CreateRes
 	cfg := Load(repoRoot)
 	return CreateResult{
 		Dir:         dir,
-		BaseBranch:  baseBranch,
 		HookResults: RunPostCreateHooks(dir, cfg.PostCreate, cb),
 	}, nil
 }

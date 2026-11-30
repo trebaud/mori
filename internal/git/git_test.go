@@ -39,3 +39,15 @@ func TestBucketDays(t *testing.T) {
 		t.Errorf("bucketed %v, want %v", got, want)
 	}
 }
+
+func TestParseBranches(t *testing.T) {
+	out := "refs/heads/main\x1f\nrefs/heads/feat/x\x1f\n" +
+		"refs/remotes/origin/HEAD\x1frefs/remotes/origin/main\nrefs/remotes/origin/fix-y\x1f\n"
+	local, remote := parseBranches(out)
+	if want := []string{"main", "feat/x"}; !slices.Equal(local, want) {
+		t.Errorf("local %v, want %v", local, want)
+	}
+	if want := []string{"origin/fix-y"}; !slices.Equal(remote, want) {
+		t.Errorf("remote %v, want %v", remote, want)
+	}
+}
