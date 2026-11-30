@@ -64,22 +64,28 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return withPaneFollow(next, cmd)
 		}
 		m.loading = false
+		var reload tea.Cmd
 		if msg.err != nil {
 			m.statusMsg = errorStatus(msg.err.Error())
 		} else {
 			// A list that comes back identical earns a longer wait before the
 			// next look. Anything the user does puts the beat back to base.
-			if print := fingerprint(msg.worktrees); print == m.fingerprint {
+			print := fingerprint(msg.worktrees)
+			m.setWorktrees(msg.worktrees)
+			if print == m.fingerprint {
 				m.refreshInterval = min(m.refreshInterval*2, refreshMax)
 			} else {
 				m.fingerprint = print
 				m.refreshInterval = refreshEvery
+				// Something changed, and the pane's file list and history
+				// may be what changed. Ask again, keeping what is on show
+				// until the answer lands rather than flashing a spinner.
+				reload = m.reloadDetail()
 			}
-			m.setWorktrees(msg.worktrees)
 		}
 		if m.sweepBranch == "" {
 			next, cmd := m.replayPending()
-			return withPaneFollow(next, cmd)
+			return withPaneFollow(next, tea.Batch(cmd, reload))
 		}
 		// A sweep is clocked from the refresh that first carries its row, not
 		// from the create that asked for one: querying git takes long enough
@@ -166,6 +172,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.seq != m.detailSeq || msg.branch != m.detailBranch {
 			return m, nil
 		}
+		// A reload of a pane already showing something keeps it on show: the
+		// spinner is for a pane that has nothing yet.
+		if m.detailCommits != nil || m.detailChanges != nil || m.detailErr != nil {
+			return m, loadDetailCmd(msg.branch, msg.path)
+		}
 		m.detailLoading = true
 		return m, tea.Batch(loadDetailCmd(msg.branch, msg.path), spinnerTickCmd())
 
@@ -176,6 +187,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.detailLoading = false
 		m.detailCommits = msg.commits
+		m.detailChanges = msg.changes
 		m.detailErr = msg.err
 		return m, nil
 
@@ -391,6 +403,7 @@ func (m model) handleNormalKey(key string) (tea.Model, tea.Cmd) {
 			m.mode = modeDetail
 			m.detailBranch = wt.Label()
 			m.detailCommits = nil
+			m.detailChanges = nil
 			m.detailErr = nil
 			m.detailLoading = true
 			return m, tea.Batch(loadDetailCmd(wt.Label(), wt.Path), spinnerTickCmd())
@@ -700,6 +713,7 @@ func (m model) handleDetailKey(key string) (tea.Model, tea.Cmd) {
 		m.mode = modeNormal
 		m.detailBranch = ""
 		m.detailCommits = nil
+		m.detailChanges = nil
 		m.detailErr = nil
 		m.detailLoading = false
 	case "y":
@@ -735,6 +749,7 @@ func (m *model) paneFollow() tea.Cmd {
 	if wt == nil {
 		m.detailBranch = ""
 		m.detailCommits = nil
+		m.detailChanges = nil
 		m.detailErr = nil
 		m.detailLoading = false
 		return nil
@@ -744,8 +759,21 @@ func (m *model) paneFollow() tea.Cmd {
 	}
 	m.detailBranch = wt.Label()
 	m.detailCommits = nil
+	m.detailChanges = nil
 	m.detailErr = nil
 	m.detailLoading = false
+	m.detailSeq++
+	return scheduleDetailCmd(m.detailSeq, wt.Label(), wt.Path)
+}
+
+// reloadDetail asks again for the pane's history and files without clearing
+// them, for a refresh that found the list changed. It goes through the same
+// debounce as a cursor move, so it is dropped if the cursor moves first.
+func (m *model) reloadDetail() tea.Cmd {
+	wt := m.selectedWorktree()
+	if wt == nil || m.detailBranch == "" || wt.Label() != m.detailBranch {
+		return nil
+	}
 	m.detailSeq++
 	return scheduleDetailCmd(m.detailSeq, wt.Label(), wt.Path)
 }

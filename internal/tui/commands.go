@@ -138,10 +138,27 @@ func scheduleDetailCmd(seq int, branch, path string) tea.Cmd {
 	})
 }
 
+// The uncommitted files come back with the history, from their own process
+// running alongside: the pane asks once for the row the cursor stops on, and
+// a dirty worktree is exactly the one whose files you want to see before you
+// delete it or leave it.
 func loadDetailCmd(branch, path string) tea.Cmd {
 	return func() tea.Msg {
+		var (
+			changes    []git.FileChange
+			changesErr error
+			done       = make(chan struct{})
+		)
+		go func() {
+			defer close(done)
+			changes, changesErr = git.Changes(path)
+		}()
 		commits, err := git.RecentCommits(path, detailCommitLimit)
-		return detailLoadedMsg{branch: branch, commits: commits, err: err}
+		<-done
+		if err == nil {
+			err = changesErr
+		}
+		return detailLoadedMsg{branch: branch, commits: commits, changes: changes, err: err}
 	}
 }
 

@@ -325,3 +325,78 @@ func RecentCommits(path string, n int) ([]Commit, error) {
 	}
 	return commits, nil
 }
+
+// FileChange is one uncommitted file in a worktree: lines added and deleted
+// against HEAD, or Untracked for a file git has never seen. Binary files
+// report no line counts.
+type FileChange struct {
+	Path      string
+	Added     int
+	Deleted   int
+	Binary    bool
+	Untracked bool
+}
+
+// Changes lists the uncommitted files of the worktree at path, tracked ones
+// first with their line counts against HEAD, then the untracked ones. Two
+// processes — `git diff --numstat` cannot see untracked files — run side by
+// side. A repository with no commits has no HEAD to diff against, so it
+// reports its untracked files alone.
+func Changes(path string) ([]FileChange, error) {
+	var (
+		tracked, untracked       []byte
+		trackedErr, untrackedErr error
+		wg                       sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		// --no-renames keeps one path per line; -z would too, but a rename
+		// is two files changed as far as anyone deciding to delete is concerned.
+		tracked, trackedErr = exec.Command("git", "--no-optional-locks", "-C", path,
+			"diff", "--numstat", "--no-renames", "HEAD").Output()
+	}()
+	go func() {
+		defer wg.Done()
+		untracked, untrackedErr = exec.Command("git", "--no-optional-locks", "-C", path,
+			"ls-files", "--others", "--exclude-standard").Output()
+	}()
+	wg.Wait()
+	if untrackedErr != nil {
+		return nil, fmt.Errorf("reading changes: %w", untrackedErr)
+	}
+
+	var changes []FileChange
+	if trackedErr == nil {
+		changes = parseNumstat(string(tracked))
+	} else if ok, _ := HasCommits(path); ok {
+		return nil, fmt.Errorf("reading changes: %w", trackedErr)
+	}
+	for _, line := range strings.Split(strings.TrimRight(string(untracked), "\n"), "\n") {
+		if line != "" {
+			changes = append(changes, FileChange{Path: line, Untracked: true})
+		}
+	}
+	return changes, nil
+}
+
+// parseNumstat reads `git diff --numstat` lines: added, deleted, path, tab
+// separated, with "-" for both counts on a binary file.
+func parseNumstat(out string) []FileChange {
+	var changes []FileChange
+	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+		fields := strings.SplitN(line, "\t", 3)
+		if len(fields) != 3 {
+			continue
+		}
+		fc := FileChange{Path: fields[2]}
+		if fields[0] == "-" && fields[1] == "-" {
+			fc.Binary = true
+		} else {
+			fc.Added, _ = strconv.Atoi(fields[0])
+			fc.Deleted, _ = strconv.Atoi(fields[1])
+		}
+		changes = append(changes, fc)
+	}
+	return changes
+}

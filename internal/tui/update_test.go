@@ -11,6 +11,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/trebaud/mori/v2/internal"
+	"github.com/trebaud/mori/v2/internal/git"
 )
 
 var errAny = errors.New("boom")
@@ -968,5 +969,31 @@ func TestDeleteWaitsForTheChangeCount(t *testing.T) {
 	}
 	if m.statusMsg == nil || !m.statusMsg.isError {
 		t.Error("d said nothing about why it did not open")
+	}
+}
+
+// A refresh that finds the list changed asks the pane to reload, and the pane
+// keeps what it shows while the answer is out — no spinner flash for a file
+// list that may well come back the same.
+func TestChangedRefreshReloadsThePaneInPlace(t *testing.T) {
+	m := newTestModel(t, 3, 140, 30)
+	m.loading = false
+	m.paneFollow()
+	m.detailCommits = []git.Commit{{SHA: "abc", Subject: "x"}}
+
+	wts := testWorktrees(3)
+	wts[0].Dirty = 99
+	next, cmd := m.Update(refreshedMsg{worktrees: wts})
+	m = next.(model)
+	if cmd == nil {
+		t.Fatal("a changed list scheduled no reload")
+	}
+	wt := m.selectedWorktree()
+	next, _ = m.Update(detailWantedMsg{seq: m.detailSeq, branch: wt.Label(), path: wt.Path})
+	if m = next.(model); m.detailLoading {
+		t.Error("the reload swapped the pane's contents for a spinner")
+	}
+	if m.detailCommits == nil {
+		t.Error("the reload cleared the history it was replacing")
 	}
 }

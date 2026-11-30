@@ -282,7 +282,7 @@ func TestDetailCardShowsStateAndHistory(t *testing.T) {
 	out := plain(m.renderDetailCard(80))
 	for _, want := range []string{
 		wt.Label(), wt.DisplayPath, wt.Head,
-		"uncommitted", "ahead of main", "history", "0000000001",
+		"uncommitted", "main ─┬─", "3 ahead", "history", "0000000001",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("detail pane is missing %q:\n%s", want, out)
@@ -637,5 +637,90 @@ func TestHelpScrollHintTracksTheOverflow(t *testing.T) {
 	}
 	if !strings.Contains(plain(short.View().Content), "j/k scroll") {
 		t.Error("the scroll is not named in the footer")
+	}
+}
+
+// The graph draws the row's ↑ and ↓ as two lines forking off the base, and
+// has nothing to say about the base itself or a branch level with it.
+func TestDivergenceGraph(t *testing.T) {
+	wt := internal.Worktree{Branch: "feat/x", Ahead: 1, Behind: 3}
+	lines := divergenceLines(wt, "main", 40)
+	if len(lines) != 2 {
+		t.Fatalf("drew %d lines, want 2", len(lines))
+	}
+	top, bottom := plain(lines[0]), plain(lines[1])
+	if strings.Count(top, "○") != 3 || !strings.Contains(top, "3 behind") || !strings.HasPrefix(top, " main ─┬─") {
+		t.Errorf("base line: %q", top)
+	}
+	if strings.Count(bottom, "●") != 1 || !strings.Contains(bottom, "1 ahead") {
+		t.Errorf("branch line: %q", bottom)
+	}
+	if col := func(s, r string) int { return len([]rune(s[:strings.Index(s, r)])) }; col(top, "┬") != col(bottom, "└") {
+		t.Errorf("the fork does not line up:\n%s\n%s", top, bottom)
+	}
+
+	far := divergenceLines(internal.Worktree{Branch: "old", Behind: 300}, "main", 40)
+	if got := plain(far[0]); strings.Count(got, "○") > 8 || !strings.Contains(got, "⋯") || !strings.Contains(got, "300 behind") {
+		t.Errorf("a long run was not capped: %q", got)
+	}
+
+	for _, wt := range []internal.Worktree{
+		{Branch: "main", IsMain: true, Behind: 2},
+		{Branch: "level"},
+	} {
+		if got := divergenceLines(wt, "main", 40); got != nil {
+			t.Errorf("%s drew a graph: %q", wt.Branch, got)
+		}
+	}
+}
+
+// The pane lists the uncommitted files with their counts and a bar, and caps
+// the list with a line for the rest.
+func TestPaneListsUncommittedFiles(t *testing.T) {
+	m := newTestModel(t, 2, 140, 40)
+	var changes []git.FileChange
+	for i := range detailFileLimit + 2 {
+		changes = append(changes, git.FileChange{Path: fmt.Sprintf("f%d.go", i), Added: i + 1})
+	}
+	changes[0] = git.FileChange{Path: "new.txt", Untracked: true}
+	m.detailChanges = changes
+
+	var text []string
+	for _, ln := range m.detailFileLines(40) {
+		text = append(text, plain(ln.text))
+	}
+	got := strings.Join(text, "\n")
+	for _, want := range []string{"files", "new.txt", "new", "+2", "━", "and 2 more"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("file list is missing %q:\n%s", want, got)
+		}
+	}
+	for _, ln := range text {
+		if lipgloss.Width(ln) > 40 {
+			t.Errorf("a file line overran the pane: %q", ln)
+		}
+	}
+
+	m.detailChanges = nil
+	if m.detailFileLines(40) != nil {
+		t.Error("a clean worktree grew a file list")
+	}
+}
+
+// A short list leaves rows empty in the one-column layout, and the graph
+// takes the last of them. A list that fills the area keeps every row.
+func TestNarrowLayoutTucksTheGraph(t *testing.T) {
+	m := newTestModel(t, 2, 80, 24)
+	m.worktrees[m.filtered[0]].Ahead, m.worktrees[m.filtered[0]].Behind = 2, 5
+	m.cursor = 0
+	if got := plain(m.viewList()); !strings.Contains(got, "5 behind") {
+		t.Errorf("a short list left its spare rows empty:\n%s", got)
+	}
+
+	full := newTestModel(t, 30, 80, 24)
+	full.worktrees[full.filtered[0]].Behind = 5
+	full.cursor = 0
+	if got := plain(full.viewList()); strings.Contains(got, "5 behind") {
+		t.Errorf("the graph took rows a full list needed:\n%s", got)
 	}
 }

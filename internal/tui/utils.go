@@ -46,6 +46,28 @@ func truncate(s string, w int) string {
 	return string(runes) + "…"
 }
 
+// truncateLeft shortens s to at most w display columns from the left, so a
+// path keeps the file name and loses the directories in front of it.
+func truncateLeft(s string, w int) string {
+	if w <= 0 {
+		return ""
+	}
+	if lipgloss.Width(s) <= w {
+		return s
+	}
+	runes := []rune(s)
+	for len(runes) > 0 && lipgloss.Width(string(runes))+1 > w {
+		runes = runes[1:]
+	}
+	return "…" + string(runes)
+}
+
+// padLeft right-aligns rendered in width columns, measuring on plain — the
+// same text without its styling.
+func padLeft(rendered string, width int, plain string) string {
+	return strings.Repeat(" ", max(0, width-lipgloss.Width(plain))) + rendered
+}
+
 // padBetween places left and right on one line of exactly the given width,
 // pushing them to opposite edges with a one-column margin on each side. When
 // the two cannot both fit, right is dropped — it always carries the secondary

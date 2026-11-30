@@ -101,6 +101,15 @@ only *schedules* the `git log`: `detailWantedMsg` carries the cursor
 generation it was queued under and is dropped if the cursor has moved on, so
 scrolling a long list costs one query, for the row you stop on.
 
+The detail set also draws the branch against the base as a two-line fork
+(`divergenceLines`, from the row's ahead/behind counts, no git) and lists the
+uncommitted files with their line counts and a two-color bar (`git.Changes`,
+loaded alongside the history in `loadDetailCmd`). A refresh that finds the
+list changed reloads the pane in place (`reloadDetail`) without swapping its
+contents for a spinner. The one-column layout has no pane, so `tuckDivergence`
+sets the fork in the empty rows under a short list — only when those rows are
+spare, so the layout never moves.
+
 The help screen is the one view that cannot drop anything — every key has to
 be reachable — so it folds into columns where the width allows and scrolls
 where it does not (`packColumns`, `helpBody`). Its descriptions are written to

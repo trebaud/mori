@@ -9,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/trebaud/mori/v2/internal"
+	"github.com/trebaud/mori/v2/internal/git"
 )
 
 // View is the Elm view function — model in, string out. The base layer is
@@ -85,6 +86,8 @@ func (m model) viewList() string {
 	// pane sit side by side.
 	if m.splitView() {
 		body = joinColumns(body, m.renderPane(m.paneWidth(), len(body)), listW)
+	} else {
+		body = m.tuckDivergence(body, listW)
 	}
 
 	lines := []string{"", m.renderTopBar(m.contentWidth()), ""}
@@ -94,6 +97,30 @@ func (m model) viewList() string {
 	}
 	lines = append(lines, m.renderStatusLine(), m.renderFooter(m.contentWidth()))
 	return strings.Join(lines, "\n")
+}
+
+// tuckDivergence gives the one-column layout a little of what the pane would
+// have said. A short list leaves rows empty under it; when there are enough
+// of them, the selected worktree's divergence graph sits in the last ones,
+// just over its path, with a blank row between it and the list. A list long
+// enough to need those rows keeps them, and the layout never moves.
+func (m model) tuckDivergence(body []string, width int) []string {
+	wt := m.selectedWorktree()
+	if wt == nil {
+		return body
+	}
+	graph := divergenceLines(*wt, m.baseBranch, width)
+	if graph == nil {
+		return body
+	}
+	blank := 0
+	for i := len(body) - 1; i >= 0 && body[i] == ""; i-- {
+		blank++
+	}
+	if blank < len(graph)+1 {
+		return body
+	}
+	return append(body[:len(body)-len(graph):len(body)-len(graph)], graph...)
 }
 
 // joinColumns sets the pane beside the list, line for line. The list has
@@ -752,15 +779,26 @@ const detailCardMaxWidth = 76
 // whitespace first, then the fields the row it floats over already showed,
 // then history from the oldest commit up. The heading goes last of the
 // history, so a pane never labels an empty section.
+//
+// The uncommitted files outlast the history: they are what you are about to
+// lose or carry, where the log is only context.
 const (
-	dropNever   = 0
-	dropHeading = 1
+	dropNever = 0
+	// dropFile is offset by the file's index, so the list shortens from the
+	// bottom; its heading, one below, goes only once every file has.
+	dropFilesHeading = 1
+	dropFile         = 2
+	dropHeading      = dropFile + detailFileLimit + 1
 	// dropCommit is offset by the commit's index, so the oldest goes first.
 	// detailCommitLimit keeps that ladder clear of dropField above it.
-	dropCommit  = 2
-	dropField   = 20
-	dropPadding = 30
+	dropCommit  = dropHeading + 1
+	dropField   = dropCommit + detailCommitLimit + 1
+	dropPadding = dropField + 1
 )
+
+// detailFileLimit is how many uncommitted files the pane lists before it
+// sums up the rest in one line.
+const detailFileLimit = 8
 
 // detailLine is one rendered line of the pane plus its drop tier.
 type detailLine struct {
@@ -779,14 +817,182 @@ func (m model) detailBody(wt internal.Worktree, innerW int) []detailLine {
 		{" " + highlightQuery(truncate(wt.DisplayPath, innerW), m.query(), pathStyle, markMatch(pathStyle)), dropNever},
 		{"", dropPadding},
 	}
+	graph := divergenceLines(wt, m.baseBranch, innerW)
 	for _, f := range m.detailFields(wt) {
+		// The graph says it better, in the same two lines a sentence would take.
+		if f.label == labelSync && graph != nil {
+			continue
+		}
 		lines = append(lines, detailLine{
 			" " + mutedStyle.Render(f.label) + strings.Repeat(" ", max(1, detailLabelWidth-len(f.label))) +
 				textStyle.Render(truncate(f.value, innerW-detailLabelWidth)), f.drop,
 		})
 	}
+	if graph != nil {
+		lines = append(lines, detailLine{"", dropPadding})
+		for _, g := range graph {
+			lines = append(lines, detailLine{g, dropNever})
+		}
+	}
+	if files := m.detailFileLines(innerW); files != nil {
+		lines = append(lines, detailLine{"", dropPadding})
+		lines = append(lines, files...)
+	}
 	lines = append(lines, detailLine{"", dropPadding})
 	return append(lines, m.detailHistoryLines(innerW)...)
+}
+
+// divergenceLines draws where a branch stands against the base: the base
+// running on with commits the branch has not seen, and the branch forking off
+// beneath it with commits of its own.
+//
+//	main ─┬─○─○─○  3 behind
+//	      └─●      1 ahead
+//
+// The counts are the row's ↑ and ↓, so it costs no git. A branch level with
+// its base, and the base itself, have nothing to draw and get nil.
+func divergenceLines(wt internal.Worktree, base string, width int) []string {
+	if wt.IsMain || wt.Branch == base || (wt.Ahead == 0 && wt.Behind == 0) {
+		return nil
+	}
+	label := truncate(base, 14)
+	labelW := lipgloss.Width(label)
+	behindText := fmt.Sprintf("%d behind", wt.Behind)
+	aheadText := fmt.Sprintf("%d ahead", wt.Ahead)
+	if wt.Behind == 0 {
+		behindText = "up to date"
+	}
+	if wt.Ahead == 0 {
+		aheadText = "nothing of its own"
+	}
+
+	// One leading column, the label, " ─┬─", then the dots, two gaps and the
+	// longest caption — what is left over decides how many dots fit.
+	fixed := 1 + labelW + 4 + 2 + max(len(behindText), len(aheadText))
+	maxDots := min(8, max(1, (width-fixed+1)/2))
+	behind := commitDots(wt.Behind, maxDots, "○", behindStyle)
+	ahead := commitDots(wt.Ahead, maxDots, "●", titleStyle.UnsetBold())
+	dotsW := max(lipgloss.Width(behind), lipgloss.Width(ahead))
+
+	line := func(lead, dots, caption string) string {
+		return lead + padRight(dots, dotsW) + "  " + mutedStyle.Render(caption)
+	}
+	return []string{
+		line(" "+mutedStyle.Render(label)+" "+borderStyle.Render("─┬─"), behind, behindText),
+		line(" "+strings.Repeat(" ", labelW+2)+borderStyle.Render("└─"), ahead, aheadText),
+	}
+}
+
+// commitDots is n commits as a run of glyphs joined by rule, capped at max: a
+// branch 300 behind draws the cap and an ellipsis, and the caption beside it
+// carries the real number.
+func commitDots(n, maxDots int, glyph string, st lipgloss.Style) string {
+	if n <= 0 {
+		return ""
+	}
+	shown := min(n, maxDots)
+	parts := make([]string, shown)
+	for i := range parts {
+		parts[i] = st.Render(glyph)
+	}
+	if n > maxDots {
+		parts[shown-1] = mutedStyle.Render("⋯")
+	}
+	return strings.Join(parts, borderStyle.Render("─"))
+}
+
+// diffBarWidth is the longest a file's change bar gets; the file with the
+// most lines changed draws it at full length and the rest scale against it.
+// A pane too narrow for that and the paths both shortens the bar first.
+const diffBarWidth = 8
+
+// detailFileLines lists the worktree's uncommitted files: the path, lines
+// added and removed, and a bar of the two in proportion — the files are what
+// a delete would lose, and what decides whether the worktree is finished.
+// Untracked files have no lines to count and say "new". Nil when there is
+// nothing uncommitted, or nothing loaded yet.
+func (m model) detailFileLines(innerW int) []detailLine {
+	changes := m.detailChanges
+	if len(changes) == 0 {
+		return nil
+	}
+	shown := changes[:min(len(changes), detailFileLimit)]
+
+	countsW, pathNeed, most := 0, 0, 1
+	for _, fc := range shown {
+		countsW = max(countsW, lipgloss.Width(changeCounts(fc)))
+		pathNeed = max(pathNeed, lipgloss.Width(fc.Path))
+		most = max(most, fc.Added+fc.Deleted)
+	}
+	// Two columns of indent, the gap after the path, the counts, the gap
+	// before the bar, the bar. The bar gives way before a path is cut: the
+	// name says which file, the bar only how much.
+	fixed := 2 + 2 + countsW + 2
+	barW := max(3, min(diffBarWidth, innerW-fixed-pathNeed))
+	pathW := max(8, innerW-fixed-barW)
+
+	lines := []detailLine{{" " + columnStyle.Render("files"), dropFilesHeading}}
+	for i, fc := range shown {
+		lines = append(lines, detailLine{
+			"  " + textStyle.Render(padRight(truncateLeft(fc.Path, pathW), pathW)) +
+				"  " + padLeft(changeCountsStyled(fc), countsW, changeCounts(fc)) +
+				"  " + changeBar(fc, most, barW),
+			dropFile + i,
+		})
+	}
+	if rest := len(changes) - len(shown); rest > 0 {
+		lines = append(lines, detailLine{"  " + mutedStyle.Render(fmt.Sprintf("and %d more", rest)), dropFile})
+	}
+	return lines
+}
+
+// changeCounts is the plain "+24 −6" of a file, or what stands in for it.
+func changeCounts(fc git.FileChange) string {
+	switch {
+	case fc.Untracked:
+		return "new"
+	case fc.Binary:
+		return "binary"
+	case fc.Deleted == 0:
+		return fmt.Sprintf("+%d", fc.Added)
+	case fc.Added == 0:
+		return fmt.Sprintf("−%d", fc.Deleted)
+	}
+	return fmt.Sprintf("+%d −%d", fc.Added, fc.Deleted)
+}
+
+func changeCountsStyled(fc git.FileChange) string {
+	if fc.Untracked || fc.Binary {
+		return mutedStyle.Render(changeCounts(fc))
+	}
+	var parts []string
+	if fc.Added > 0 || fc.Deleted == 0 {
+		parts = append(parts, successStyle.Render(fmt.Sprintf("+%d", fc.Added)))
+	}
+	if fc.Deleted > 0 {
+		parts = append(parts, errorStyle.Render(fmt.Sprintf("−%d", fc.Deleted)))
+	}
+	return strings.Join(parts, " ")
+}
+
+// changeBar draws a file's added and removed lines as one bar split in two
+// colors, scaled to the most-changed file at width cells. Every changed file
+// gets at least one cell, so a one-line fix is not invisible beside a rewrite.
+func changeBar(fc git.FileChange, most, width int) string {
+	total := fc.Added + fc.Deleted
+	if total == 0 {
+		return ""
+	}
+	cells := max(1, (total*width+most-1)/most)
+	added := fc.Added * cells / total
+	if fc.Added > 0 && added == 0 {
+		added = 1
+	}
+	if fc.Deleted > 0 && added == cells {
+		added = max(0, cells-1)
+	}
+	return successStyle.Render(strings.Repeat("━", added)) +
+		errorStyle.Render(strings.Repeat("━", cells-added))
 }
 
 // renderDetailCard floats the detail over the list, for terminals too narrow

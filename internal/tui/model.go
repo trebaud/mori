@@ -169,6 +169,7 @@ type detailWantedMsg struct {
 type detailLoadedMsg struct {
 	branch  string
 	commits []git.Commit
+	changes []git.FileChange
 	err     error
 }
 
@@ -240,6 +241,7 @@ type model struct {
 
 	detailBranch  string // the worktree the open pane describes
 	detailCommits []git.Commit
+	detailChanges []git.FileChange
 	detailErr     error
 	detailLoading bool
 	// detailSeq counts cursor moves. A debounced history load carries the seq
