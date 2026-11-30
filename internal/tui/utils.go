@@ -114,18 +114,38 @@ func isBoundary(runes []rune, i int) bool {
 // returns the index of every matched rune and a score, or ok=false when the
 // query is not there at all. An empty query matches everything, scoring zero.
 //
-// The scan is greedy — the first place each rune fits — which can miss the
-// prettiest alignment of a query against a long name, but it is one pass and
-// this runs on every keystroke against every worktree.
+// Each scan is greedy, and one greedy scan from the start of s is not
+// enough: in `thomas/fix-search` it spends the query `search`'s `s` on
+// `thomas` and never sees the run at the end. So a scan starts at every
+// place the query's first rune occurs and the best one wins. Branch names
+// are short, which keeps that cheap on every keystroke.
 func fuzzyMatch(s, query string) (positions []int, score int, ok bool) {
 	if query == "" {
 		return nil, 0, true
 	}
 	hay, needle := []rune(strings.ToLower(s)), []rune(strings.ToLower(query))
 
+	for start, r := range hay {
+		if r != needle[0] {
+			continue
+		}
+		p, sc, found := fuzzyScan(hay, needle, start)
+		if !found {
+			// A later start has less of s to fit the query into.
+			break
+		}
+		if !ok || sc > score {
+			positions, score, ok = p, sc, true
+		}
+	}
+	return positions, score, ok
+}
+
+// fuzzyScan fits needle into hay greedily, from start onwards.
+func fuzzyScan(hay, needle []rune, start int) (positions []int, score int, ok bool) {
 	prev := -2
 	q := 0
-	for i := 0; i < len(hay) && q < len(needle); i++ {
+	for i := start; i < len(hay) && q < len(needle); i++ {
 		if hay[i] != needle[q] {
 			continue
 		}

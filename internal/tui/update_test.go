@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -596,6 +597,32 @@ func TestFuzzyRankingPrefersTheTighterHit(t *testing.T) {
 	}
 	if len(tight) != 5 || len(loose) != 5 {
 		t.Errorf("a five-rune query matched %d and %d positions", len(tight), len(loose))
+	}
+}
+
+// A query that sits whole at the end of a name must be found there, not
+// stitched together from a stray first rune earlier on: `search` in
+// `thomas/fix-search` is the run at the end, and it has to outrank the same
+// letters scattered through another branch.
+func TestFuzzyFindsARunAtTheEnd(t *testing.T) {
+	positions, _, ok := fuzzyMatch("thomas/fix-search", "search")
+	if !ok {
+		t.Fatal("the run at the end did not match")
+	}
+	if want := []int{11, 12, 13, 14, 15, 16}; !slices.Equal(positions, want) {
+		t.Errorf("matched %v, want the run at %v", positions, want)
+	}
+
+	m := newTestModel(t, 2, 80, 24)
+	m.worktrees = []internal.Worktree{
+		{Branch: "sre/each-route-check", Path: "/a", DisplayPath: "~/a"},
+		{Branch: "thomas/fix-search", Path: "/b", DisplayPath: "~/b"},
+	}
+	m.textInput.SetValue("search")
+	m.lastQuery = "sentinel"
+	m.applyFilter()
+	if got := m.worktrees[m.filtered[m.cursor]].Branch; got != "thomas/fix-search" {
+		t.Errorf("the cursor landed on %q", got)
 	}
 }
 
