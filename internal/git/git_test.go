@@ -1,6 +1,12 @@
 package git
 
-import "testing"
+import (
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestParseNumstat(t *testing.T) {
 	got := parseNumstat("24\t6\tinternal/tui/utils.go\n-\t-\tlogo.png\n0\t2\tREADME.md\n")
@@ -19,5 +25,17 @@ func TestParseNumstat(t *testing.T) {
 	}
 	if parseNumstat("") != nil {
 		t.Error("empty output parsed into changes")
+	}
+}
+
+func TestBucketDays(t *testing.T) {
+	start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	stamp := func(day, hour int) string {
+		return strconv.FormatInt(start.AddDate(0, 0, day).Add(time.Duration(hour)*time.Hour).Unix(), 10)
+	}
+	out := strings.Join([]string{stamp(0, 1), stamp(0, 23), stamp(2, 12), stamp(-1, 5), stamp(3, 0)}, "\n")
+	got := bucketDays(out, start, 3)
+	if want := []int{2, 0, 1}; !slices.Equal(got, want) {
+		t.Errorf("bucketed %v, want %v", got, want)
 	}
 }

@@ -724,3 +724,35 @@ func TestNarrowLayoutTucksTheGraph(t *testing.T) {
 		t.Errorf("the graph took rows a full list needed:\n%s", got)
 	}
 }
+
+// The sparkline scales to the busiest day, keeps a one-commit day off the
+// floor, draws nothing for a silent fortnight, and gives way in a narrow bar.
+func TestActivitySparkline(t *testing.T) {
+	if got := sparkline([]int{0, 0, 0}); got != "" {
+		t.Errorf("a quiet fortnight drew %q", got)
+	}
+	got := []rune(plain(sparkline([]int{0, 1, 10})))
+	if string(got) != "▁▂█" {
+		t.Errorf("drew %q, want ▁▂█", string(got))
+	}
+
+	m := newTestModel(t, 2, 100, 24)
+	m.activity = []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}
+	if bar := plain(m.renderTopBar(100)); !strings.Contains(bar, "█") || !strings.Contains(bar, "worktrees") {
+		t.Errorf("a wide bar lost the sparkline or the counts: %q", bar)
+	}
+	if bar := plain(m.renderTopBar(50)); strings.Contains(bar, "█") || !strings.Contains(bar, "worktrees") {
+		t.Errorf("a narrow bar kept the sparkline over the counts: %q", bar)
+	}
+}
+
+// A dissolving row is gone by the last frame, gutter aside.
+func TestDissolveRowEndsBlank(t *testing.T) {
+	row := "> feat/parser   ● 3  ↑2   12m  subject"
+	if got := plain(dissolveRow(row, dissolveFrames)); strings.TrimSpace(got) != ">" {
+		t.Errorf("the last frame left %q", got)
+	}
+	if got := plain(dissolveRow(row, 0)); strings.TrimSpace(got) == ">" {
+		t.Error("the first frame was already blank")
+	}
+}

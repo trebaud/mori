@@ -78,6 +78,16 @@ carries the row, not from the create that asked for one: `List` shells out to
 git, and a sweep started earlier would be half spent before there was anything
 to point at.
 
+A removal runs the opposite way: `startDissolve` marks the rows' paths and
+`dissolveRow` breaks them up left to right in shade glyphs while git works,
+alongside the removal rather than before it. A row stops dissolving when a
+list arrives without it (`setWorktrees`), or comes back whole if git refused.
+
+The top bar carries a fortnight of commits per day across the local branches
+as a sparkline (`git.CommitsPerDay`, one `git log`, reread when a refresh
+finds the list changed). It is the first thing the bar drops for width. The
+empty state's loading mark grows the brand's asterism (`forestFrames`).
+
 `detailBody` is the detail set — the full path, the git state spelled out,
 and the tail of `git log` for that branch. The side pane and the card `i`
 floats on a narrow terminal are both that, framed differently. Its content

@@ -82,7 +82,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// Something changed, and the pane's file list and history
 				// may be what changed. Ask again, keeping what is on show
 				// until the answer lands rather than flashing a spinner.
-				reload = m.reloadDetail()
+				reload = tea.Batch(m.reloadDetail(), activityCmd())
 			}
 		}
 		if m.sweepBranch == "" {
@@ -101,6 +101,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.sweepBranch = ""
 		}
 		return withPaneFollow(m, nil)
+
+	case dissolveTickMsg:
+		if len(m.dissolving) == 0 || m.dissolveFrame >= dissolveFrames {
+			return m, nil
+		}
+		m.dissolveFrame++
+		return m, dissolveTickCmd()
+
+	case activityMsg:
+		m.activity = msg.days
+		return m, nil
 
 	case sweepTickMsg:
 		if m.sweepBranch == "" {
@@ -195,6 +206,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case worktreeRemovedMsg:
 		if msg.err != nil {
+			m.dissolving = nil
 			m.statusMsg = errorStatus("remove failed: " + msg.err.Error())
 			return m, nil
 		}
@@ -209,6 +221,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case worktreesPrunedMsg:
 		m.undo = msg.removed
+		if msg.err != nil {
+			// Whatever git refused is still there; let it come back whole.
+			m.dissolving = nil
+		}
 		switch n := len(msg.removed); {
 		case msg.err != nil:
 			m.statusMsg = errorStatus(fmt.Sprintf("pruned %d, then: %v", n, msg.err))
@@ -703,7 +719,8 @@ func (m model) handleDeleteKey(msg tea.KeyPressMsg, key string) (tea.Model, tea.
 		}
 		m = m.cancelDelete()
 		m.statusMsg = loadingStatus("removing " + wt.Label() + "…")
-		return m, tea.Batch(removeWorktreeCmd(wt), spinnerTickCmd())
+		dissolve := m.startDissolve(wt)
+		return m, tea.Batch(removeWorktreeCmd(wt), spinnerTickCmd(), dissolve)
 	}
 
 	if !m.deleteNeedsName {
@@ -844,7 +861,8 @@ func (m model) handlePruneKey(key string) (tea.Model, tea.Cmd) {
 		m.mode = modeNormal
 		m.pruneItems = nil
 		m.statusMsg = loadingStatus(fmt.Sprintf("pruning %d…", len(wts)))
-		return m, tea.Batch(pruneCmd(wts), spinnerTickCmd())
+		dissolve := m.startDissolve(wts...)
+		return m, tea.Batch(pruneCmd(wts), spinnerTickCmd(), dissolve)
 	}
 	return m, nil
 }
@@ -911,6 +929,16 @@ func (m *model) paneFollow() tea.Cmd {
 	m.detailLoading = false
 	m.detailSeq++
 	return scheduleDetailCmd(m.detailSeq, wt.Label(), wt.Path)
+}
+
+// startDissolve begins breaking up the rows of worktrees being removed.
+func (m *model) startDissolve(wts ...internal.Worktree) tea.Cmd {
+	m.dissolving = make(map[string]bool, len(wts))
+	for _, wt := range wts {
+		m.dissolving[wt.Path] = true
+	}
+	m.dissolveFrame = 0
+	return dissolveTickCmd()
 }
 
 // reloadDetail asks again for the pane's history and files without clearing

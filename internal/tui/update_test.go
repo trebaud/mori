@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -1124,5 +1125,44 @@ func TestJumpHints(t *testing.T) {
 	missed, cmd := press(m, "z")
 	if cmd != nil || missed.mode != modeNormal || missed.selected != -1 {
 		t.Error("a letter past the last row did something")
+	}
+}
+
+// Confirming a delete starts the row dissolving; a list without the row ends
+// it, and a failed removal brings the row back.
+func TestDeleteDissolvesTheRow(t *testing.T) {
+	m := newTestModel(t, 3, 80, 24)
+	m.loading = false
+	for i := range m.worktrees {
+		m.worktrees[i].Path = fmt.Sprintf("/wt/%d", i)
+	}
+	m.cursor = 1
+	wt := *m.selectedWorktree()
+	m.mode = modeConfirmDelete
+	m.deleteTarget = 1
+	next, _ := m.handleDeleteKey(tea.KeyPressMsg{}, "enter")
+	m = next.(model)
+	if !m.dissolving[wt.Path] {
+		t.Fatal("the confirmed row is not dissolving")
+	}
+
+	failed, _ := m.Update(worktreeRemovedMsg{err: errAny})
+	if len(failed.(model).dissolving) != 0 {
+		t.Error("a failed removal left the row dissolving")
+	}
+
+	m.setWorktrees(slices.Clone(m.worktrees))
+	if !m.dissolving[wt.Path] {
+		t.Error("a list still carrying the row stopped its dissolve")
+	}
+	var rest []internal.Worktree
+	for _, w := range m.worktrees {
+		if w.Path != wt.Path {
+			rest = append(rest, w)
+		}
+	}
+	m.setWorktrees(rest)
+	if m.dissolving[wt.Path] {
+		t.Error("a list without the row left it dissolving")
 	}
 }

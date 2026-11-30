@@ -400,3 +400,39 @@ func parseNumstat(out string) []FileChange {
 	}
 	return changes
 }
+
+// CommitsPerDay counts the commits on the repository's local branches for
+// each of the last days days, oldest first, today last. One `git log` for
+// all of them: it feeds a sparkline, not a report.
+func CommitsPerDay(repo string, days int, now time.Time) ([]int, error) {
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).
+		AddDate(0, 0, -(days - 1))
+	out, err := exec.Command("git", "-C", repo, "log", "--branches",
+		"--since="+strconv.FormatInt(start.Unix(), 10), "--format=%ct").Output()
+	if err != nil {
+		return nil, err
+	}
+	return bucketDays(string(out), start, days), nil
+}
+
+// bucketDays sorts unix timestamps, one per line, into days from start.
+func bucketDays(out string, start time.Time, days int) []int {
+	counts := make([]int, days)
+	for _, line := range strings.Fields(out) {
+		secs, err := strconv.ParseInt(line, 10, 64)
+		if err != nil {
+			continue
+		}
+		t := time.Unix(secs, 0).In(start.Location())
+		if t.Before(start) {
+			continue
+		}
+		// Calendar days, not 24-hour spans, so a commit at 23:59 is
+		// yesterday's even an hour after midnight.
+		day := int(time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location()).Sub(start).Hours()+12) / 24
+		if day >= 0 && day < days {
+			counts[day]++
+		}
+	}
+	return counts
+}

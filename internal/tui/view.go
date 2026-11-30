@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/trebaud/mori/v2/internal"
 	"github.com/trebaud/mori/v2/internal/git"
@@ -178,8 +179,40 @@ func (m model) renderTopBar(width int) string {
 	if d := m.dirtyCount(); d > 0 {
 		right += mutedStyle.Render(" · ") + dirtyStyle.Render(fmt.Sprintf("%d dirty", d))
 	}
+	// The sparkline is decoration over the counts, so it is the part that
+	// goes when the bar is short of room.
+	if spark := sparkline(m.activity); spark != "" &&
+		lipgloss.Width(left)+lipgloss.Width(spark)+2+lipgloss.Width(right)+1 <= width-2 {
+		right = spark + "  " + right
+	}
 
 	return padBetween(left, right, width)
+}
+
+// sparkLevels are the eight heights a sparkline cell can take.
+var sparkLevels = []rune("▁▂▃▄▅▆▇█")
+
+// sparkline draws commits per day, oldest first, as one cell a day scaled to
+// the busiest. A quiet day is the bottom step, dimmed; any commit at all is
+// at least the second, so one commit never looks like none.
+func sparkline(days []int) string {
+	most := 0
+	for _, n := range days {
+		most = max(most, n)
+	}
+	if most == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, n := range days {
+		if n == 0 {
+			b.WriteString(dimStyle.Render(string(sparkLevels[0])))
+			continue
+		}
+		level := 1 + n*(len(sparkLevels)-2)/most
+		b.WriteString(brandStyle.Render(string(sparkLevels[level])))
+	}
+	return b.String()
 }
 
 // renderRows renders the scrolling viewport of worktree rows, padded to a
@@ -231,7 +264,7 @@ func (m model) renderEmpty(width, height int) []string {
 	case m.loading:
 		// Nothing is known yet — not that there is nothing. Saying the
 		// clearing is empty before looking would be a lie half the time.
-		mark = successStyle.Render(m.spinner())
+		mark = brandStyle.Render(forestFrames[m.animFrame%len(forestFrames)])
 		msg, hint = "counting the trees…", nil
 	case m.query() != "":
 		mark = mutedStyle.Render("∅")
@@ -551,7 +584,40 @@ func (m model) renderRow(idx, width int, c rowColumns) string {
 	row += cell(relativeTime(wt.Age()), c.age, 2, true, p.meta)
 	row += cell(wt.Subject, c.subject, 2, false, p.head)
 
+	if m.dissolving[wt.Path] {
+		return padRight(dissolveRow(ansi.Strip(row), m.dissolveFrame), width)
+	}
 	return padRight(row, width)
+}
+
+// dissolveStages is what a cell of a removed row passes through on its way
+// out: shade glyphs thinning to a dot, then nothing.
+var dissolveStages = []string{"▓", "▒", "░", "·", " "}
+
+// dissolveRow breaks a row up at the given frame. Each cell starts on a
+// schedule that runs left to right with a little jitter, so the row goes as a
+// ragged wave rather than a wipe — and, by the last frame, entirely. The
+// gutter is kept: the caret should not dissolve with the row it points at.
+func dissolveRow(row string, frame int) string {
+	runes := []rune(row)
+	n := max(1, len(runes))
+	var b strings.Builder
+	b.WriteString(string(runes[:min(gutterWidth, len(runes))]))
+	for i := gutterWidth; i < len(runes); i++ {
+		r := runes[i]
+		stage := frame - (i*6/n + i*7%3)
+		switch {
+		case r == ' ':
+			b.WriteRune(' ')
+		case stage < 0:
+			b.WriteString(dimStyle.Render(string(r)))
+		case stage >= len(dissolveStages):
+			b.WriteRune(' ')
+		default:
+			b.WriteString(mutedStyle.Render(dissolveStages[stage]))
+		}
+	}
+	return b.String()
 }
 
 // renderSweep draws the one-pass highlight over a freshly created worktree's
@@ -725,6 +791,11 @@ func (m model) renderCreateCard(width int) string {
 
 	return renderFrame(c.String(), w, "new worktree")
 }
+
+// forestFrames grow the brand's asterism from a single dot and back while
+// the first list is out: a clearing filling in, which is what the screen is
+// about to do.
+var forestFrames = []string{"·", "⁚", "⁖", "⁘", "⁙", "⁂", "⁂", "⁂", "⁙", "⁘", "⁖", "⁚"}
 
 // spinnerFrames are braille dots used to animate anything in flight.
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}

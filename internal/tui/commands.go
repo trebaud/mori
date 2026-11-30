@@ -162,6 +162,23 @@ func loadDetailCmd(branch, path string) tea.Cmd {
 	}
 }
 
+// dissolveTickCmd schedules the next frame of a dissolve.
+func dissolveTickCmd() tea.Cmd {
+	return tea.Tick(dissolveInterval, func(time.Time) tea.Msg { return dissolveTickMsg{} })
+}
+
+// activityCmd reads commits per day for the sparkline. A failure draws no
+// sparkline rather than an error: it is decoration over the summary.
+func activityCmd() tea.Cmd {
+	return func() tea.Msg {
+		days, err := git.CommitsPerDay(findRepoRoot(), activityDays, time.Now())
+		if err != nil {
+			return activityMsg{}
+		}
+		return activityMsg{days: days}
+	}
+}
+
 // sweepTickMsg advances the highlight over a newly created worktree.
 type sweepTickMsg struct{}
 

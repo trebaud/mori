@@ -68,6 +68,17 @@ const (
 	sweepInterval = 45 * time.Millisecond
 )
 
+// A removed worktree does not blink out: its row breaks up into shade glyphs
+// left to right, the way the create sweep draws a new one in. The removal
+// runs alongside, so nothing waits on the animation.
+const (
+	dissolveFrames   = 13
+	dissolveInterval = 22 * time.Millisecond
+)
+
+// activityDays is how far back the top bar's sparkline reaches.
+const activityDays = 14
+
 // Status-message bucket durations.
 const (
 	statusInfoDuration  = 2500 * time.Millisecond
@@ -179,6 +190,12 @@ type pruneItem struct {
 	checked bool
 }
 
+// dissolveTickMsg advances the dissolve of rows being removed.
+type dissolveTickMsg struct{}
+
+// activityMsg carries commits per day for the top bar's sparkline.
+type activityMsg struct{ days []int }
+
 // detailWantedMsg fires once the cursor has rested long enough for the side
 // pane to be worth a `git log`. seq is the cursor generation it was scheduled
 // under; a later move makes it stale and it is dropped.
@@ -282,6 +299,15 @@ type model struct {
 	sweepBranch string
 	sweepFrame  int
 
+	// dissolving holds the paths of rows being removed, drawn breaking up
+	// until the refresh that no longer carries them.
+	dissolving    map[string]bool
+	dissolveFrame int
+
+	// activity is commits per day across the branches, oldest first, for
+	// the top bar. Nil until it has been read.
+	activity []int
+
 	animFrame      int
 	creatingBranch string
 	// createBase is the branch the next worktree is cut from. `n` starts it at
@@ -325,7 +351,7 @@ func (m model) Init() tea.Cmd {
 	// The quick list lands first and the full one, change counts and all,
 	// replaces it: with dozens of worktrees, `git status` in each is most
 	// of the wait, and nothing else on the screen needs it.
-	return tea.Batch(quickListCmd(), refreshCmd(), tickCmd(refreshEvery), spinnerTickCmd())
+	return tea.Batch(quickListCmd(), refreshCmd(), tickCmd(refreshEvery), spinnerTickCmd(), activityCmd())
 }
 
 // fingerprint is a cheap stand-in for the list's contents: everything the
@@ -519,6 +545,16 @@ func (m *model) setWorktrees(wts []internal.Worktree) {
 	keep := m.selectedLabel()
 	m.worktrees = wts
 	m.filterKeeping(keep)
+	// A dissolving row is done once a list arrives without it.
+	if len(m.dissolving) > 0 {
+		still := map[string]bool{}
+		for _, wt := range wts {
+			if m.dissolving[wt.Path] {
+				still[wt.Path] = true
+			}
+		}
+		m.dissolving = still
+	}
 }
 
 func (m model) selectedLabel() string {
