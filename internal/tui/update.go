@@ -335,6 +335,8 @@ func (m model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleDetailKey(key)
 	case modePrune:
 		return m.handlePruneKey(key)
+	case modeJump:
+		return m.handleJumpKey(key)
 	default:
 		return m.handleNormalKey(key)
 	}
@@ -515,6 +517,11 @@ func (m model) handleNormalKey(key string) (tea.Model, tea.Cmd) {
 		m.mode = modePrune
 		m.pruneItems = items
 		m.pruneCursor = 0
+
+	case "space":
+		if len(m.filtered) > 0 {
+			m.mode = modeJump
+		}
 
 	case "/":
 		m.mode = modeSearch
@@ -771,6 +778,31 @@ func (m model) handleDetailKey(key string) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+// handleJumpKey resolves a jump. A row's letter goes there and out, the same
+// as moving onto it and pressing enter; the capital only moves the cursor,
+// for when the row is the start of something rather than the destination.
+// Anything that is not a label leaves the mode, so a stray key costs nothing.
+func (m model) handleJumpKey(key string) (tea.Model, tea.Cmd) {
+	m.mode = modeNormal
+	if key == "ctrl+c" {
+		return m, tea.Quit
+	}
+	if len([]rune(key)) != 1 {
+		return m, nil
+	}
+	lower := strings.ToLower(key)
+	i := strings.Index(jumpKeys, lower)
+	if i < 0 || i >= m.visibleRows() || m.scrollOffset+i >= len(m.filtered) {
+		return m, nil
+	}
+	m.cursor = m.scrollOffset + i
+	if key != lower {
+		return m, nil
+	}
+	m.selected = m.filtered[m.cursor]
+	return m, tea.Quit
 }
 
 // handlePruneKey drives the prune card: move, tick, untick, and remove what

@@ -35,6 +35,7 @@ var (
 	keyStyle      lipgloss.Style
 	cursorStyle   lipgloss.Style
 	pathStyle     lipgloss.Style
+	jumpStyle     lipgloss.Style
 
 	dirtyStyle  lipgloss.Style
 	cleanStyle  lipgloss.Style
@@ -75,6 +76,10 @@ func ApplyTheme(isDark bool) {
 	// behind the row would fight whatever the user's terminal theme already
 	// paints there; one glyph and a colored name cannot.
 	cursorStyle = lipgloss.NewStyle().Foreground(colAccent).Bold(true)
+	// Jump labels are the only thing on screen that matters while they are
+	// up: accent, bold, and reversed, so they read on any theme and with
+	// color stripped.
+	jumpStyle = lipgloss.NewStyle().Foreground(colAccent).Bold(true).Reverse(true)
 	// The selected worktree's full path, set under its name. It is a caption
 	// to the row, not another column, so it sits lighter than the row above.
 	pathStyle = lipgloss.NewStyle().Foreground(colMuted).Faint(true)

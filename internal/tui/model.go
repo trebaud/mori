@@ -87,7 +87,15 @@ const (
 	modeConfirmDelete
 	modeDetail
 	modePrune
+	// modeJump puts a letter in the gutter of every visible row; pressing
+	// one goes straight there.
+	modeJump
 )
+
+// jumpKeys label the visible rows in jump mode, home row first: the rows the
+// eye lands on first get the keys the fingers are already on. Twenty-six
+// rows is more than a list shows without scrolling on most terminals.
+const jumpKeys = "asdfghjklqwertyuiopzxcvbnm"
 
 type stepState int
 
@@ -485,7 +493,8 @@ func (m model) selectedWorktree() *internal.Worktree {
 // create and delete cards, so what it holds is only a filter while the list
 // is the thing on screen.
 func (m model) query() string {
-	if m.mode != modeNormal && m.mode != modeSearch {
+	// Jump mode labels the filtered list, so the filter stays as it was.
+	if m.mode != modeNormal && m.mode != modeSearch && m.mode != modeJump {
 		return ""
 	}
 	return strings.TrimSpace(m.textInput.Value())

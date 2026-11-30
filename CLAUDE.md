@@ -117,6 +117,12 @@ over `pruneCandidates` — clean, and merged (ticked) or dormant (unticked) —
 and removes the ticked ones without `--force`, so git refuses anything that
 changed since. `undo` holds a slice: one `u` brings a whole prune back.
 
+`space` enters `modeJump`: the gutter of each visible row carries a letter
+from `jumpKeys`, home row first. The lowercase letter selects and quits like
+`enter`; the capital only moves the cursor; any other key leaves the mode.
+The labels are drawn reversed — the one cell in the list with a background,
+and only while the mode lasts — so they read on any theme and without color.
+
 The help screen is the one view that cannot drop anything — every key has to
 be reachable — so it folds into columns where the width allows and scrolls
 where it does not (`packColumns`, `helpBody`). Its descriptions are written to

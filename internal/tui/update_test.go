@@ -1085,3 +1085,44 @@ func TestIdleRowsFade(t *testing.T) {
 		t.Errorf("a merged branch's sync column says %q", got)
 	}
 }
+
+// space labels the visible rows; a letter goes there and out, its capital
+// only moves the cursor, and anything else just leaves the mode.
+func TestJumpHints(t *testing.T) {
+	press := func(m model, key string) (model, tea.Cmd) {
+		next, cmd := m.Update(tea.KeyPressMsg{Code: []rune(key)[0], Text: key})
+		return next.(model), cmd
+	}
+	m := newTestModel(t, 4, 80, 24)
+	m.loading = false
+	m.textInput.SetValue("feat")
+	m.applyFilter()
+	before := len(m.filtered)
+
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeySpace})
+	m = next.(model)
+	if m.mode != modeJump {
+		t.Fatalf("space did not enter jump mode (mode %d)", m.mode)
+	}
+	if !strings.Contains(plain(m.viewList()), "jump") {
+		t.Error("jump mode does not say so")
+	}
+	if len(m.filtered) != before || m.query() != "feat" {
+		t.Error("jump mode dropped the filter it was labelling")
+	}
+
+	moved, cmd := press(m, "S")
+	if cmd != nil || moved.cursor != 1 || moved.mode != modeNormal {
+		t.Errorf("S: cursor %d, mode %d, quit %v", moved.cursor, moved.mode, cmd != nil)
+	}
+
+	picked, cmd := press(m, "d")
+	if cmd == nil || picked.selected != picked.filtered[2] {
+		t.Errorf("d did not pick the third row: selected %d", picked.selected)
+	}
+
+	missed, cmd := press(m, "z")
+	if cmd != nil || missed.mode != modeNormal || missed.selected != -1 {
+		t.Error("a letter past the last row did something")
+	}
+}

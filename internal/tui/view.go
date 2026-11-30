@@ -524,6 +524,16 @@ func (m model) renderRow(idx, width int, c rowColumns) string {
 	if selected {
 		gutter = cursorStyle.Render(cursorGlyph) + strings.Repeat(" ", gutterWidth-1)
 	}
+	if m.mode == modeJump {
+		// The labels take the gutter, and everything else steps back so the
+		// eye goes letter, name, letter, name down the list.
+		gutter = strings.Repeat(" ", gutterWidth)
+		if i := idx - m.scrollOffset; i < len(jumpKeys) {
+			gutter = jumpStyle.Render(jumpKeys[i:i+1]) + strings.Repeat(" ", gutterWidth-1)
+		}
+		p = rowPalette{name: textStyle, meta: dimStyle, head: dimStyle, dirty: dimStyle, clean: dimStyle}
+		p.nameMatch = markMatch(p.name)
+	}
 
 	label := truncate(m.rowLabel(wt), c.branch)
 	name := highlightQuery(label, m.query(), p.name, p.nameMatch)
@@ -569,6 +579,9 @@ func (m model) renderStatusLine() string {
 	if m.mode == modeSearch {
 		return " " + titleStyle.Render("/") + " " + m.textInput.View()
 	}
+	if m.mode == modeJump {
+		return " " + jumpStyle.Render("jump") + "  " + mutedStyle.Render("press a row's letter")
+	}
 	if m.statusMsg == nil || time.Now().After(m.statusMsg.expires) {
 		return ""
 	}
@@ -591,6 +604,7 @@ func (m model) footerHints() []keyHint {
 		// The primary verb leads: enter is what the whole session is for.
 		hints = append(hints, keyHint{key: "enter", label: "cd"})
 		hints = append(hints, keyHint{key: "y", label: "copy path", prio: 1})
+		hints = append(hints, keyHint{key: "space", label: "jump", prio: 2})
 	}
 	hints = append(hints, keyHint{key: "n", label: "new"})
 	if len(m.filtered) > 0 {
@@ -623,6 +637,13 @@ func (m model) footerHints() []keyHint {
 }
 
 func (m model) renderFooter(width int) string {
+	if m.mode == modeJump {
+		return " " + renderHints(fitHints(width-2, []keyHint{
+			{key: "a–z", label: "cd"},
+			{key: "A–Z", label: "select"},
+			{key: "esc", label: "cancel"},
+		}))
+	}
 	if m.mode == modeSearch {
 		return " " + renderHints(fitHints(width-2, []keyHint{
 			{key: "enter", label: "apply"},
@@ -1305,6 +1326,7 @@ var helpSections = []struct {
 		{"enter", "cd into the worktree and quit"},
 		{"j/k, ↑/↓", "move between worktrees"},
 		{"g / G", "jump to first / last"},
+		{"space", "label rows; a letter cds there"},
 		{"ctrl+d/u", "page down / up"},
 		{"esc", "step back out one layer"},
 		{"q, ctrl+c", "quit"},
