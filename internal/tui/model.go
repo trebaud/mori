@@ -86,6 +86,7 @@ const (
 	modeCreating
 	modeConfirmDelete
 	modeDetail
+	modePrune
 )
 
 type stepState int
@@ -149,10 +150,25 @@ type worktreeRemovedMsg struct {
 	removed *removedWorktree
 }
 
-// worktreeRestoredMsg answers an undo.
+// worktreeRestoredMsg answers an undo. branches are the ones that came back;
+// err is the first that did not, if any.
 type worktreeRestoredMsg struct {
-	branch string
-	err    error
+	branches []string
+	err      error
+}
+
+// worktreesPrunedMsg answers a prune: what went, so `u` can bring all of it
+// back, and the first refusal, if git refused any.
+type worktreesPrunedMsg struct {
+	removed []removedWorktree
+	err     error
+}
+
+// pruneItem is one row of the prune card. Merged ones start checked; the
+// merely idle ones are offered but left for the user to tick.
+type pruneItem struct {
+	wt      internal.Worktree
+	checked bool
 }
 
 // detailWantedMsg fires once the cursor has rested long enough for the side
@@ -236,8 +252,12 @@ type model struct {
 	// uncommitted work. A keystroke is too cheap for something unrecoverable,
 	// so that case asks for the branch name typed out.
 	deleteNeedsName bool
-	// undo remembers the last worktree removed, so `u` can put it back.
-	undo *removedWorktree
+	// undo remembers the last removal — one worktree, or a whole prune — so
+	// `u` can put it back.
+	undo []removedWorktree
+
+	pruneItems  []pruneItem
+	pruneCursor int
 
 	detailBranch  string // the worktree the open pane describes
 	detailCommits []git.Commit

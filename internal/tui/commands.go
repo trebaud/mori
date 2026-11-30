@@ -190,13 +190,44 @@ func removeWorktreeCmd(wt internal.Worktree) tea.Cmd {
 	}
 }
 
-// restoreWorktreeCmd checks a removed worktree's branch back out where it was.
-func restoreWorktreeCmd(rm removedWorktree) tea.Cmd {
+// restoreWorktreesCmd checks removed worktrees' branches back out where they
+// were. One failing does not stop the rest: an undo that half-works is still
+// worth more than one that gives up at the first refusal.
+func restoreWorktreesCmd(rms []removedWorktree) tea.Cmd {
 	return func() tea.Msg {
-		return worktreeRestoredMsg{
-			branch: rm.branch,
-			err:    internal.RestoreWorktree(findRepoRoot(), rm.path, rm.branch),
+		repo := findRepoRoot()
+		var msg worktreeRestoredMsg
+		for _, rm := range rms {
+			if err := internal.RestoreWorktree(repo, rm.path, rm.branch); err != nil {
+				if msg.err == nil {
+					msg.err = err
+				}
+				continue
+			}
+			msg.branches = append(msg.branches, rm.branch)
 		}
+		return msg
+	}
+}
+
+// pruneCmd removes each worktree in turn. Not forced: the card only offers
+// clean ones, and a worktree that picked up changes since the card opened is
+// one git should refuse — and does, without `--force`.
+func pruneCmd(wts []internal.Worktree) tea.Cmd {
+	return func() tea.Msg {
+		var msg worktreesPrunedMsg
+		for _, wt := range wts {
+			if err := internal.RemoveWorktree(wt.Path, false); err != nil {
+				if msg.err == nil {
+					msg.err = fmt.Errorf("%s: %w", wt.Label(), err)
+				}
+				continue
+			}
+			msg.removed = append(msg.removed, removedWorktree{
+				branch: wt.Branch, path: wt.Path, displayPath: wt.DisplayPath,
+			})
+		}
+		return msg
 	}
 }
 

@@ -997,3 +997,91 @@ func TestChangedRefreshReloadsThePaneInPlace(t *testing.T) {
 		t.Error("the reload cleared the history it was replacing")
 	}
 }
+
+// The prune card offers clean worktrees that are merged (ticked) or a month
+// idle (unticked), and never main, the one you are in, or a dirty one.
+func TestPruneOffersOnlyWhatIsSafe(t *testing.T) {
+	m := newTestModel(t, 1, 80, 24)
+	old := time.Now().Add(-60 * 24 * time.Hour)
+	m.worktrees = []internal.Worktree{
+		{Branch: "main", IsMain: true, Path: "/m", Behind: 0},
+		{Branch: "merged", Path: "/a", Behind: 3, LastCommit: time.Now()},
+		{Branch: "idle", Path: "/b", Ahead: 2, LastCommit: old},
+		{Branch: "dirty-merged", Path: "/c", Behind: 3, Dirty: 2},
+		{Branch: "busy", Path: "/d", Ahead: 1, LastCommit: time.Now()},
+		{Branch: "here", Path: "/e", Behind: 3},
+	}
+	m.hereRoot = "/e"
+	m.loading = false
+	m.applyFilter()
+
+	next, _ := m.handleKey(tea.KeyPressMsg{Code: 'P', Text: "P"})
+	m = next.(model)
+	if m.mode != modePrune {
+		t.Fatalf("P did not open the prune card: %v", m.statusMsg)
+	}
+	got := map[string]bool{}
+	for _, it := range m.pruneItems {
+		got[it.wt.Branch] = it.checked
+	}
+	want := map[string]bool{"merged": true, "idle": false}
+	if len(got) != len(want) || got["merged"] != true || got["idle"] != false {
+		t.Errorf("offered %v, want %v", got, want)
+	}
+
+	// Enter removes only what is ticked, then the whole batch is one undo.
+	next, cmd := m.handlePruneKey("enter")
+	m = next.(model)
+	if cmd == nil || m.mode != modeNormal {
+		t.Fatal("enter did not start the prune")
+	}
+	next, _ = m.Update(worktreesPrunedMsg{removed: []removedWorktree{
+		{branch: "merged", path: "/a"}, {branch: "other", path: "/x"},
+	}})
+	m = next.(model)
+	if len(m.undo) != 2 {
+		t.Fatalf("the prune armed %d undos, want 2", len(m.undo))
+	}
+	next, cmd = m.handleKey(tea.KeyPressMsg{Code: 'u', Text: "u"})
+	if m = next.(model); cmd == nil || m.undo != nil {
+		t.Error("u did not spend the whole prune at once")
+	}
+}
+
+// Nothing ticked, nothing removed.
+func TestPruneEnterWithNothingTickedDoesNothing(t *testing.T) {
+	m := newTestModel(t, 1, 80, 24)
+	m.mode = modePrune
+	m.pruneItems = []pruneItem{{wt: internal.Worktree{Branch: "a"}}}
+	if _, cmd := m.handlePruneKey("enter"); cmd != nil {
+		t.Error("enter with nothing ticked removed something")
+	}
+	next, _ := m.handlePruneKey("a")
+	if !next.(model).pruneItems[0].checked {
+		t.Error("a did not tick everything")
+	}
+}
+
+// Rows fade with idleness, except the ones in use.
+func TestIdleRowsFade(t *testing.T) {
+	m := newTestModel(t, 1, 80, 24)
+	day := 24 * time.Hour
+	for _, tc := range []struct {
+		wt   internal.Worktree
+		want fadeLevel
+	}{
+		{internal.Worktree{LastCommit: time.Now()}, fadeNone},
+		{internal.Worktree{LastCommit: time.Now().Add(-20 * day)}, fadeIdle},
+		{internal.Worktree{LastCommit: time.Now().Add(-40 * day)}, fadeDormant},
+		{internal.Worktree{LastCommit: time.Now().Add(-40 * day), Dirty: 1}, fadeNone},
+		{internal.Worktree{LastCommit: time.Now().Add(-40 * day), IsMain: true}, fadeNone},
+		{internal.Worktree{LastCommit: time.Now().Add(-40 * day), Created: time.Now()}, fadeNone},
+	} {
+		if got := m.fade(tc.wt); got != tc.want {
+			t.Errorf("%+v faded to %d, want %d", tc.wt, got, tc.want)
+		}
+	}
+	if got := syncText(internal.Worktree{Branch: "x", Behind: 4}); got != mergedMark {
+		t.Errorf("a merged branch's sync column says %q", got)
+	}
+}

@@ -41,6 +41,8 @@ func (m model) View() tea.View {
 		out = overlay(base, m.renderDeleteCard(width), width)
 	case modeDetail:
 		out = overlay(base, m.renderDetailCard(width), width)
+	case modePrune:
+		out = overlay(base, m.renderPruneCard(width), width)
 	}
 
 	return decorate(tea.NewView(out))
@@ -418,6 +420,9 @@ func gitStateText(wt internal.Worktree) string {
 
 func syncText(wt internal.Worktree) string {
 	switch {
+	case wt.Merged():
+		// Behind, but with nothing of its own: the count is not the news.
+		return mergedMark
 	case wt.Ahead > 0 && wt.Behind > 0:
 		return fmt.Sprintf("↑%d ↓%d", wt.Ahead, wt.Behind)
 	case wt.Ahead > 0:
@@ -433,6 +438,9 @@ func syncText(wt internal.Worktree) string {
 // about work someone else did, and the one thing you can act on without
 // opening the worktree.
 func syncStyled(wt internal.Worktree, base lipgloss.Style) string {
+	if wt.Merged() {
+		return successStyle.Render(mergedMark)
+	}
 	ahead := base.Render(fmt.Sprintf("↑%d", wt.Ahead))
 	behind := behindStyle.Render(fmt.Sprintf("↓%d", wt.Behind))
 	switch {
@@ -444,6 +452,42 @@ func syncStyled(wt internal.Worktree, base lipgloss.Style) string {
 		return behind
 	}
 	return ""
+}
+
+// mergedMark stands in the sync column for a branch with nothing left that
+// the base does not have.
+const mergedMark = "✓ merged"
+
+// A worktree nobody has touched in a while fades: first muted, then faint.
+// The list keeps its order — fading is not sorting — but the eye skips the
+// rows that have gone quiet and lands on the ones in use. Work in progress
+// never fades, and neither does the main worktree or the one you are in.
+const (
+	idleAfter    = 14 * 24 * time.Hour
+	dormantAfter = 30 * 24 * time.Hour
+)
+
+type fadeLevel int
+
+const (
+	fadeNone fadeLevel = iota
+	fadeIdle
+	fadeDormant
+)
+
+func (m model) fade(wt internal.Worktree) fadeLevel {
+	if wt.IsMain || m.isHere(wt) || wt.Dirty > 0 {
+		return fadeNone
+	}
+	switch age := time.Since(wt.LastActive()); {
+	case wt.LastActive().IsZero():
+		return fadeNone
+	case age > dormantAfter:
+		return fadeDormant
+	case age > idleAfter:
+		return fadeIdle
+	}
+	return fadeNone
 }
 
 // cursorGlyph marks the selected row, and gutterWidth is the column it and
@@ -464,6 +508,17 @@ func (m model) renderRow(idx, width int, c rowColumns) string {
 	wt := m.worktrees[m.filtered[idx]]
 	selected := idx == m.cursor
 	p := newRowPalette(selected)
+	// The cursor brings a faded row back to full strength: it is the one
+	// being read.
+	if !selected {
+		switch m.fade(wt) {
+		case fadeIdle:
+			p.name = mutedStyle
+		case fadeDormant:
+			p.name, p.meta, p.head = dimStyle.Foreground(colMuted), dimStyle, dimStyle
+		}
+		p.nameMatch = markMatch(p.name)
+	}
 
 	gutter := strings.Repeat(" ", gutterWidth)
 	if selected {
@@ -552,8 +607,12 @@ func (m model) footerHints() []keyHint {
 			hints = append(hints, keyHint{key: "x", label: "unarchive", prio: 3})
 		}
 	}
-	if m.undo != nil {
+	if len(m.undo) > 0 {
 		hints = append(hints, keyHint{key: "u", label: "undo delete", prio: 1})
+	} else if n := len(m.pruneCandidates()); n > 0 && !m.loading {
+		// Offered only when there is something to offer, which is also what
+		// makes the key worth learning.
+		hints = append(hints, keyHint{key: "P", label: fmt.Sprintf("prune %d", n), prio: 2})
 	}
 	if m.query() != "" {
 		hints = append(hints, keyHint{key: "esc", label: "clear filter"})
@@ -767,6 +826,66 @@ func (m model) renderDeleteCard(width int) string {
 	c.WriteString(" " + renderHints(hints) + "\n")
 
 	return renderFrame(c.String(), w, "delete worktree")
+}
+
+// renderPruneCard lists the worktrees that can go, each with why: merged, or
+// idle. The window scrolls with the cursor on a list longer than the card.
+func (m model) renderPruneCard(width int) string {
+	w := cardWidth(width, createCardMaxWidth)
+	innerW := w - 4
+
+	nameW, ageW := 0, 0
+	checked := 0
+	for _, it := range m.pruneItems {
+		nameW = max(nameW, lipgloss.Width(it.wt.Label()))
+		ageW = max(ageW, lipgloss.Width(relativeTime(it.wt.LastActive())))
+		if it.checked {
+			checked++
+		}
+	}
+	// Caret and gap, box and gap, the reason, its gap and the age.
+	const reasonW = len(mergedMark)
+	nameW = max(6, min(nameW, innerW-4-reasonW-2-ageW-2))
+
+	// The card's own lines around the list: blank, note, blank, …, blank,
+	// hints, blank, and the two borders; and a line off the terminal edge.
+	rows := len(m.pruneItems)
+	if m.height > 0 {
+		rows = max(1, min(rows, m.height-10))
+	}
+	start := min(max(0, m.pruneCursor-rows+1), max(0, len(m.pruneItems)-rows))
+
+	var c strings.Builder
+	c.WriteString("\n " + mutedStyle.Render("clean worktrees with nothing the base lacks, or long idle") + "\n\n")
+	for i := start; i < min(len(m.pruneItems), start+rows); i++ {
+		it := m.pruneItems[i]
+		caret, name := "  ", textStyle
+		if i == m.pruneCursor {
+			caret, name = cursorStyle.Render(cursorGlyph)+" ", selectedStyle
+		}
+		box := dimStyle.Render("□")
+		if it.checked {
+			box = titleStyle.Render("■")
+		}
+		reason := mutedStyle.Render(padRight("idle", reasonW))
+		if it.wt.Merged() {
+			reason = successStyle.Render(mergedMark)
+		}
+		age := relativeTime(it.wt.LastActive())
+		c.WriteString(" " + caret + box + " " + name.Render(padRight(truncate(it.wt.Label(), nameW), nameW)) +
+			"  " + reason + "  " + mutedStyle.Render(padLeft(age, ageW, age)) + "\n")
+	}
+	c.WriteString("\n")
+
+	hints := []keyHint{}
+	if checked > 0 {
+		hints = append(hints, keyHint{key: "enter", label: fmt.Sprintf("remove %d", checked)})
+	}
+	hints = append(hints, keyHint{key: "space", label: "tick"}, keyHint{key: "a", label: "all"},
+		keyHint{key: "esc", label: "cancel"})
+	c.WriteString(" " + renderHints(fitHints(innerW, hints)) + "\n")
+
+	return renderFrame(c.String(), w, "prune")
 }
 
 // detailCardMaxWidth caps the detail pane. Wider than the other cards: it
@@ -1195,7 +1314,8 @@ var helpSections = []struct {
 		{"n", "new worktree off the default"},
 		{"N", "new worktree off the selection"},
 		{"d", "delete the selected worktree"},
-		{"u", "restore the last one deleted"},
+		{"u", "restore the last delete or prune"},
+		{"P", "prune merged and idle worktrees"},
 		{"i, tab", "inspect, or fold the pane away"},
 		{"r", "refresh git state now"},
 	}},
@@ -1205,6 +1325,8 @@ var helpSections = []struct {
 		{"◌", "archived"},
 		{"● n", "n files with uncommitted changes"},
 		{"↑/↓ n", "ahead of / behind the base"},
+		{"✓ merged", "nothing on it the base lacks"},
+		{"faded", "untouched for two weeks or more"},
 	}},
 	{"view", [][2]string{
 		{"/", "fuzzy filter, best matches first"},

@@ -110,6 +110,13 @@ contents for a spinner. The one-column layout has no pane, so `tuckDivergence`
 sets the fork in the empty rows under a short list — only when those rows are
 spare, so the layout never moves.
 
+`Worktree.Merged` (nothing ahead of the base, base moved on) puts `✓ merged`
+in the sync column; `fade` mutes rows idle two weeks and dims them past a
+month, never a dirty row, main, or the one you are in. `P` opens a prune card
+over `pruneCandidates` — clean, and merged (ticked) or dormant (unticked) —
+and removes the ticked ones without `--force`, so git refuses anything that
+changed since. `undo` holds a slice: one `u` brings a whole prune back.
+
 The help screen is the one view that cannot drop anything — every key has to
 be reachable — so it folds into columns where the width allows and scrolls
 where it does not (`packColumns`, `helpBody`). Its descriptions are written to

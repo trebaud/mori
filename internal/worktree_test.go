@@ -130,3 +130,28 @@ func TestAgePrefersCreationTime(t *testing.T) {
 		t.Errorf("Age() = %v, want the HEAD timestamp %v", got, main.LastCommit)
 	}
 }
+
+func TestMergedAndLastActive(t *testing.T) {
+	for _, tc := range []struct {
+		wt   Worktree
+		want bool
+	}{
+		{Worktree{Branch: "done", Behind: 4}, true},
+		{Worktree{Branch: "wip", Ahead: 1, Behind: 4}, false},
+		{Worktree{Branch: "fresh"}, false},
+		{Worktree{Branch: "main", IsMain: true, Behind: 4}, false},
+		{Worktree{Behind: 4}, false},
+	} {
+		if got := tc.wt.Merged(); got != tc.want {
+			t.Errorf("%+v: Merged() = %v, want %v", tc.wt, got, tc.want)
+		}
+	}
+
+	old, recent := time.Now().Add(-30*24*time.Hour), time.Now().Add(-time.Hour)
+	if got := (Worktree{Created: recent, LastCommit: old}).LastActive(); !got.Equal(recent) {
+		t.Errorf("a fresh worktree off an old commit was dated %v", got)
+	}
+	if got := (Worktree{Created: old, LastCommit: recent}).LastActive(); !got.Equal(recent) {
+		t.Errorf("a recent commit in an old worktree was dated %v", got)
+	}
+}

@@ -45,6 +45,23 @@ func (w Worktree) Age() time.Time {
 	return w.LastCommit
 }
 
+// LastActive is the later of when the worktree was made and when its HEAD
+// was committed: a worktree cut yesterday from a month-old commit is not idle.
+func (w Worktree) LastActive() time.Time {
+	if w.Created.After(w.LastCommit) {
+		return w.Created
+	}
+	return w.LastCommit
+}
+
+// Merged reports whether every commit on the branch is already on the base,
+// and the base has moved on since: the branch was merged, or left before its
+// first commit. Either way the worktree holds nothing the base does not.
+// A squash merge rewrites the commits, so it is not seen here.
+func (w Worktree) Merged() bool {
+	return !w.IsMain && w.Branch != "" && w.Ahead == 0 && w.Behind > 0
+}
+
 // Label is the worktree's display name: its branch, or a detached HEAD marker.
 func (w Worktree) Label() string {
 	if w.Branch != "" {

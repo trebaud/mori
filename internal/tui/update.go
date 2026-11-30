@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -196,23 +198,45 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusMsg = errorStatus("remove failed: " + msg.err.Error())
 			return m, nil
 		}
-		m.undo = msg.removed
-		if m.undo != nil {
-			m.statusMsg = infoStatus("removed " + m.undo.branch + " — u to restore")
+		m.undo = nil
+		if msg.removed != nil {
+			m.undo = []removedWorktree{*msg.removed}
+			m.statusMsg = infoStatus("removed " + msg.removed.branch + " — u to restore")
 		} else {
 			m.statusMsg = infoStatus("worktree removed")
 		}
 		return m, refreshCmd()
 
-	case worktreeRestoredMsg:
-		if msg.err != nil {
-			m.statusMsg = errorStatus("restore failed: " + msg.err.Error())
-			return m, nil
+	case worktreesPrunedMsg:
+		m.undo = msg.removed
+		switch n := len(msg.removed); {
+		case msg.err != nil:
+			m.statusMsg = errorStatus(fmt.Sprintf("pruned %d, then: %v", n, msg.err))
+		case n == 1:
+			m.statusMsg = infoStatus("pruned " + msg.removed[0].branch + " — u to restore")
+		default:
+			m.statusMsg = infoStatus(fmt.Sprintf("pruned %d worktrees — u to restore", n))
 		}
-		m.statusMsg = infoStatus("restored " + msg.branch)
+		if len(m.undo) == 0 {
+			m.undo = nil
+		}
+		return m, refreshCmd()
+
+	case worktreeRestoredMsg:
+		switch {
+		case msg.err != nil:
+			m.statusMsg = errorStatus("restore failed: " + msg.err.Error())
+		case len(msg.branches) == 1:
+			m.statusMsg = infoStatus("restored " + msg.branches[0])
+		default:
+			m.statusMsg = infoStatus(fmt.Sprintf("restored %d worktrees", len(msg.branches)))
+		}
+		if len(msg.branches) == 0 {
+			return m, refreshCmd()
+		}
 		// Point the caret at it once the refresh carries it, the same way a
 		// create does — a restore is a create as far as the list is concerned.
-		m.sweepBranch = msg.branch
+		m.sweepBranch = msg.branches[0]
 		m.sweepFrame = 0
 		return m, refreshCmd()
 
@@ -309,6 +333,8 @@ func (m model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleDeleteKey(msg, key)
 	case modeDetail:
 		return m.handleDetailKey(key)
+	case modePrune:
+		return m.handlePruneKey(key)
 	default:
 		return m.handleNormalKey(key)
 	}
@@ -463,10 +489,32 @@ func (m model) handleNormalKey(key string) (tea.Model, tea.Cmd) {
 			m.statusMsg = errorStatus("nothing to restore")
 			return m, nil
 		}
-		rm := *m.undo
+		rms := m.undo
 		m.undo = nil
-		m.statusMsg = loadingStatus("restoring " + rm.branch + "…")
-		return m, tea.Batch(restoreWorktreeCmd(rm), spinnerTickCmd())
+		what := rms[0].branch
+		if len(rms) > 1 {
+			what = fmt.Sprintf("%d worktrees", len(rms))
+		}
+		m.statusMsg = loadingStatus("restoring " + what + "…")
+		return m, tea.Batch(restoreWorktreesCmd(rms), spinnerTickCmd())
+
+	case "P":
+		// The prune card lists what it can see to be safe, and that needs
+		// every worktree's changes counted.
+		for _, wt := range m.worktrees {
+			if wt.Dirty == internal.DirtyUnknown {
+				m.statusMsg = errorStatus("still counting changes — try again in a moment")
+				return m, nil
+			}
+		}
+		items := m.pruneCandidates()
+		if len(items) == 0 {
+			m.statusMsg = infoStatus("nothing to prune — every worktree is in use, dirty or unmerged")
+			return m, nil
+		}
+		m.mode = modePrune
+		m.pruneItems = items
+		m.pruneCursor = 0
 
 	case "/":
 		m.mode = modeSearch
@@ -723,6 +771,73 @@ func (m model) handleDetailKey(key string) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+// handlePruneKey drives the prune card: move, tick, untick, and remove what
+// is ticked. Nothing is removed until enter.
+func (m model) handlePruneKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "ctrl+c":
+		return m, tea.Quit
+	case "esc", "q", "P":
+		m.mode = modeNormal
+		m.pruneItems = nil
+	case "up", "k":
+		m.pruneCursor = max(0, m.pruneCursor-1)
+	case "down", "j":
+		m.pruneCursor = min(len(m.pruneItems)-1, m.pruneCursor+1)
+	case "space", "x":
+		if m.pruneCursor < len(m.pruneItems) {
+			m.pruneItems[m.pruneCursor].checked = !m.pruneItems[m.pruneCursor].checked
+		}
+	case "a":
+		// All on, unless all are already on — then all off.
+		all := true
+		for _, it := range m.pruneItems {
+			all = all && it.checked
+		}
+		for i := range m.pruneItems {
+			m.pruneItems[i].checked = !all
+		}
+	case "enter":
+		var wts []internal.Worktree
+		for _, it := range m.pruneItems {
+			if it.checked {
+				wts = append(wts, it.wt)
+			}
+		}
+		if len(wts) == 0 {
+			return m, nil
+		}
+		m.mode = modeNormal
+		m.pruneItems = nil
+		m.statusMsg = loadingStatus(fmt.Sprintf("pruning %d…", len(wts)))
+		return m, tea.Batch(pruneCmd(wts), spinnerTickCmd())
+	}
+	return m, nil
+}
+
+// pruneCandidates are the worktrees that can go without losing anything: not
+// main, not the one you are in, clean, and either merged or untouched for a
+// month. Merged ones come ticked. The archive does not shield a worktree —
+// archived and forgotten is the usual way to end up here.
+func (m model) pruneCandidates() []pruneItem {
+	var items []pruneItem
+	for _, wt := range m.worktrees {
+		if wt.IsMain || m.isHere(wt) || wt.Branch == "" || wt.Dirty != 0 {
+			continue
+		}
+		if wt.Merged() || m.fade(wt) == fadeDormant {
+			items = append(items, pruneItem{wt: wt, checked: wt.Merged()})
+		}
+	}
+	sort.SliceStable(items, func(a, b int) bool {
+		if items[a].checked != items[b].checked {
+			return items[a].checked
+		}
+		return items[a].wt.LastActive().Before(items[b].wt.LastActive())
+	})
+	return items
 }
 
 // yankText is what the status line says after `y`. The clipboard is written
