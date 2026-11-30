@@ -25,9 +25,6 @@ const (
 	baseChromeHeight = 7
 	minViewWidth     = 44
 	minViewHeight    = 12
-	// maxContentWidth caps how wide a single column of list grows. Past it the
-	// branch name and the git state sit too far apart to read as one row.
-	maxContentWidth = 100
 	// splitMinWidth is where the layout stops being one column. Below it there
 	// is no room for a pane that does not starve the list.
 	splitMinWidth = 120
@@ -36,9 +33,6 @@ const (
 	// is a column of short lines in a wide field of nothing.
 	paneMinWidth = 44
 	paneMaxWidth = 76
-	// maxSplitWidth caps the two columns together. A very wide terminal gets
-	// the layout it can read, not all the columns it can hold.
-	maxSplitWidth = 180
 	// paneGap separates the two columns.
 	paneGap = 2
 	// refreshEvery is how soon after a change mori looks again. Every beat
@@ -394,17 +388,15 @@ func (m model) splitView() bool {
 	return m.paneOpen && m.width >= splitMinWidth && len(m.filtered) > 0
 }
 
-// contentWidth is how much of the terminal the layout uses. One column stops
-// growing at maxContentWidth; two columns keep going, to a point.
+// contentWidth is how much of the terminal the layout uses: all of it. The
+// rows do not drift apart on a wide one — the commit subject takes whatever
+// the branch column leaves — so there is no reason to leave a margin of
+// empty terminal beside the list.
 func (m model) contentWidth() int {
-	w := m.width
-	if w <= 0 {
-		w = 100
+	if m.width <= 0 {
+		return 100
 	}
-	if m.splitView() {
-		return min(w, maxSplitWidth)
-	}
-	return min(w, maxContentWidth)
+	return m.width
 }
 
 // paneWidth is the side pane's width, zero when there is no pane.

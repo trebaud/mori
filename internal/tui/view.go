@@ -20,10 +20,8 @@ func (m model) View() tea.View {
 		return decorate(tea.NewView(m.viewTooSmall()))
 	}
 
-	// Below splitMinWidth this is the whole layout and it stops growing at
-	// maxContentWidth, because past that a branch name and its age drift to
-	// opposite ends of the screen with a void between them. Above it, the
-	// spare columns go to a pane instead of into that void.
+	// The layout spans the terminal. Below splitMinWidth it is one column;
+	// above it, a pane sits beside the list.
 	width := m.contentWidth()
 
 	base := m.viewList()
@@ -1577,15 +1575,9 @@ func packColumns(lines []string, height, width int) []string {
 // blank, and the hint row.
 const helpChrome = 7
 
-// helpWidth is what the help screen spans. It is not the list's width: the
-// list stops growing at maxContentWidth because a row reads badly stretched,
-// while two columns of keybindings read fine at a width where two columns of
-// worktree would not.
+// helpWidth is what the help screen spans: the terminal, like the list.
 func (m model) helpWidth() int {
-	if m.width <= 0 {
-		return 100
-	}
-	return min(m.width, maxSplitWidth)
+	return m.contentWidth()
 }
 
 // helpRows is how many rows of keybindings the terminal has room for.
