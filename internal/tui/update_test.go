@@ -1210,3 +1210,20 @@ func TestCreateCompletesExistingBranches(t *testing.T) {
 		t.Error("the branch names outlived the create card")
 	}
 }
+
+// A query found whole late in a name outranks the same runes scattered with
+// the first two at the front of another: being early should not be worth
+// more than being the thing typed.
+func TestWholeRunOutranksAnEarlyScatter(t *testing.T) {
+	m := newTestModel(t, 2, 80, 24)
+	m.worktrees = []internal.Worktree{
+		{Branch: "sec-audit-fe-09-striga-onboarding", Path: "/a", DisplayPath: "~/a"},
+		{Branch: "BR-22611-airfill-signup-seon", Path: "/b", DisplayPath: "~/b"},
+	}
+	m.textInput.SetValue("seon")
+	m.lastQuery = "sentinel"
+	m.applyFilter()
+	if got := m.worktrees[m.filtered[0]].Branch; got != "BR-22611-airfill-signup-seon" {
+		t.Errorf("seon ranked %q first", got)
+	}
+}

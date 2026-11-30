@@ -177,10 +177,16 @@ func fuzzyScan(hay, needle []rune, start int) (positions []int, score int, ok bo
 		case isBoundary(hay, i):
 			score += scoreBoundary
 		}
-		if i < 4 {
+		// Only the first rune earns the leading bonus, and only the gaps
+		// between matched runes cost. Charged per rune and from the start of
+		// the name, they let `s`+`e` scattered over the front of one branch
+		// outscore `seon` whole at the end of another.
+		if q == 0 && i < 4 {
 			score += scoreLeading - i
 		}
-		score -= penaltyGap * max(0, i-prev-1)
+		if q > 0 {
+			score -= penaltyGap * (i - prev - 1)
+		}
 		positions = append(positions, i)
 		prev = i
 		q++
